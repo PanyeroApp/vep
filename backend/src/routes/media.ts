@@ -1,0 +1,258 @@
+import { Client } from '@gradio/client';
+import { createGateway, experimental_generateVideo as generateVideo } from 'ai';
+import { Router } from 'express';
+import { GenerationStatus, GenerationType } from '@prisma/client';
+import { env } from '../lib/env.js';
+import { prisma } from '../lib/prisma.js';
+import { mediaRateLimit } from '../middleware/rateLimit.js';
+import { requireFirebaseUser } from '../middleware/auth.js';
+
+const DEFAULT_NEGATIVE_PROMPT =
+  'worst quality, low quality, lowres, blurry, bad anatomy, deformed hands, extra fingers, missing fingers, watermark, signature, text, error, censored';
+
+const MAX_PROMPT_LENGTH = 2000;
+const MAX_DATA_URL_LENGTH = 8_000_000;
+
+export const mediaRouter = Router();
+
+mediaRouter.use(requireFirebaseUser, mediaRateLimit);
+
+mediaRouter.post('/generate-image', async (req, res) => {
+  const prompt = firstString(req.body?.prompt);
+
+  if (!prompt) {
+    res.status(400).json({ error: 'Prompt is required' });
+    return;
+  }
+
+  if (prompt.length > MAX_PROMPT_LENGTH) {
+    res.status(400).json({ error: 'Prompt is too long' });
+    return;
+  }
+
+  const negativePrompt = firstString(req.body?.negativePrompt, req.body?.negative_prompt) || DEFAULT_NEGATIVE_PROMPT;
+  const requestedResolution = firstString(req.body?.resolution) || '512x512';
+  const resolution = ['512x512', '768x512', '512x768'].includes(requestedResolution)
+    ? requestedResolution
+    : '512x512';
+  const cfg = numberInRange(req.body?.cfg, 1, 1, 1.5);
+  const seed = integerOrFallback(req.body?.seed, -1);
+
+  const generation = await prisma.generationRequest.create({
+    data: {
+      firebaseUid: req.user!.uid,
+      email: req.user!.email,
+      type: GenerationType.IMAGE,
+      status: GenerationStatus.PENDING,
+      prompt,
+      model: env.hfImageModel,
+      provider: env.hfInferenceProvider,
+      metadata: { resolution, cfg, seed },
+    },
+  });
+
+  try {
+    const client = await Client.connect(env.hfSpaceUrl, env.hfToken ? { token: env.hfToken } : {});
+    const result = await client.predict('/generate', {
+      prompt,
+      negative_prompt: negativePrompt,
+      resolution,
+      cfg,
+      seed,
+    });
+
+    const data = Array.isArray(result.data) ? result.data : [];
+    const imageFile = data[0];
+    const imageUrl = getGradioFileUrl(imageFile);
+    const mediaType = getStringField(imageFile, 'mime_type') || 'image/png';
+    const filename = cleanFilename(prompt, 'generated-image', 'png');
+
+    if (!imageUrl) {
+      throw new Error('Hugging Face image generation did not return an image URL');
+    }
+
+    await prisma.generationRequest.update({
+      where: { id: generation.id },
+      data: {
+        status: GenerationStatus.COMPLETED,
+        mediaUrl: imageUrl,
+        mediaType,
+        filename,
+        metadata: { resolution, cfg, seed },
+      },
+    });
+
+    res.json({
+      id: generation.id,
+      status: 'completed',
+      prompt,
+      model: env.hfImageModel,
+      provider: env.hfInferenceProvider,
+      imageUrl,
+      mediaType,
+      filename,
+      seed,
+      cfg,
+      resolution,
+    });
+  } catch (error) {
+    await markFailed(generation.id, error);
+    res.status(500).json({ error: errorMessage(error) });
+  }
+});
+
+mediaRouter.post('/generate-video', async (req, res) => {
+  const prompt = firstString(req.body?.prompt);
+
+  if (!prompt) {
+    res.status(400).json({ error: 'Prompt is required' });
+    return;
+  }
+
+  if (prompt.length > MAX_PROMPT_LENGTH) {
+    res.status(400).json({ error: 'Prompt is too long' });
+    return;
+  }
+
+  if (!env.aiGatewayApiKey) {
+    res.status(500).json({ error: 'AI_GATEWAY_API_KEY is not configured' });
+    return;
+  }
+
+  const duration = numberInRange(req.body?.duration, 8, 1, 30);
+  const aspectRatio = normalizeAspectRatio(firstString(req.body?.aspectRatio, req.body?.aspect_ratio));
+  const resolution = normalizeResolution(firstString(req.body?.resolution));
+  const seed = req.body?.seed === undefined ? undefined : integerOrFallback(req.body.seed, undefined);
+  const imageDataUrl = firstString(req.body?.imageDataUrl, req.body?.image_data_url);
+
+  if (imageDataUrl && imageDataUrl.length > MAX_DATA_URL_LENGTH) {
+    res.status(400).json({ error: 'Image input is too large' });
+    return;
+  }
+
+  const generation = await prisma.generationRequest.create({
+    data: {
+      firebaseUid: req.user!.uid,
+      email: req.user!.email,
+      type: GenerationType.VIDEO,
+      status: GenerationStatus.PENDING,
+      prompt,
+      model: env.bytedanceVideoModel,
+      provider: 'vercel-ai-gateway',
+      metadata: { duration, aspectRatio, resolution, seed },
+    },
+  });
+
+  try {
+    const gateway = createGateway({
+      apiKey: env.aiGatewayApiKey,
+    });
+    const videoPrompt = imageDataUrl ? { image: imageDataUrl, text: prompt } : prompt;
+    const result = await generateVideo({
+      model: gateway.video(env.bytedanceVideoModel),
+      prompt: videoPrompt,
+      duration,
+      aspectRatio,
+      resolution,
+      seed,
+      maxRetries: 0,
+    });
+    const mediaType = result.video.mediaType || 'video/mp4';
+    const videoDataUrl = `data:${mediaType};base64,${result.video.base64}`;
+    const filename = cleanFilename(prompt, 'generated-video', 'mp4');
+
+    await prisma.generationRequest.update({
+      where: { id: generation.id },
+      data: {
+        status: GenerationStatus.COMPLETED,
+        mediaType,
+        filename,
+        metadata: { duration, aspectRatio, resolution, seed },
+      },
+    });
+
+    res.json({
+      id: generation.id,
+      status: 'completed',
+      prompt,
+      model: env.bytedanceVideoModel,
+      mediaType,
+      videoDataUrl,
+      filename,
+      duration,
+      aspectRatio,
+      resolution,
+    });
+  } catch (error) {
+    await markFailed(generation.id, error);
+    res.status(500).json({ error: errorMessage(error) });
+  }
+});
+
+function getGradioFileUrl(file: unknown) {
+  if (!file || typeof file !== 'object') return '';
+  const url = firstString(getStringField(file, 'url'), getStringField(file, 'data'), getStringField(file, 'path'));
+  if (!url) return '';
+  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) return url;
+
+  return `${env.hfSpaceUrl.replace(/\/$/, '')}/gradio_api/file=${encodeURIComponent(url)}`;
+}
+
+function getStringField(value: unknown, field: string) {
+  if (!value || typeof value !== 'object') return '';
+  const fieldValue = (value as Record<string, unknown>)[field];
+  return typeof fieldValue === 'string' ? fieldValue : '';
+}
+
+function firstString(...values: unknown[]) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+
+  return '';
+}
+
+function numberInRange(value: unknown, fallback: number, min: number, max: number) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, min), max);
+}
+
+function integerOrFallback(value: unknown, fallback: number | undefined) {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed)) return fallback;
+  return parsed;
+}
+
+function cleanFilename(value: string, fallback: string, extension: string) {
+  const safe = value
+    .toLowerCase()
+    .replace(/\.[a-z0-9]+$/i, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 80) || fallback;
+
+  return `${safe}.${extension}`;
+}
+
+function normalizeAspectRatio(value: string): `${number}:${number}` {
+  return /^\d+:\d+$/.test(value) ? value as `${number}:${number}` : '16:9';
+}
+
+function normalizeResolution(value: string): `${number}x${number}` {
+  return /^\d+x\d+$/i.test(value) ? value.toLowerCase() as `${number}x${number}` : '1280x720';
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function markFailed(id: string, error: unknown) {
+  await prisma.generationRequest.update({
+    where: { id },
+    data: {
+      status: GenerationStatus.FAILED,
+      error: errorMessage(error),
+    },
+  });
+}

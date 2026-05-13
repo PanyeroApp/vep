@@ -39,6 +39,7 @@ import {
   X,
   Save,
   Camera,
+  Image as ImageIcon,
   LogOut,
   Paperclip,
   Upload,
@@ -68,6 +69,8 @@ interface ChatMessage {
   downloadFilename?: string;
   htmlPreviewData?: string;
   htmlPreviewFilename?: string;
+  previewUrl?: string;
+  previewMimeType?: string;
 }
 
 interface ActionTask {
@@ -80,6 +83,25 @@ interface ActionTask {
   downloadFilename?: string;
   htmlPreviewData?: string;
   htmlPreviewFilename?: string;
+  previewUrl?: string;
+  previewMimeType?: string;
+}
+
+interface MediaGenerationResult {
+  id: string;
+  status: string;
+  prompt: string;
+  model: string;
+  provider?: string;
+  imageUrl?: string;
+  videoDataUrl?: string;
+  mediaType: string;
+  filename: string;
+  seed?: number;
+  cfg?: number;
+  resolution?: string;
+  duration?: number;
+  aspectRatio?: string;
 }
 
 interface AgentSettings {
@@ -94,6 +116,7 @@ const LIVE_MODEL = 'gemini-3.1-flash-live-preview';
 const EBURON_LOGO_URL = 'https://eburon.ai/icon-eburon.svg';
 const PRODUCT_BRAND = 'VEP';
 const PRODUCT_FULL_NAME = 'Virtual Employee Persona';
+const MEDIA_BACKEND_URL = import.meta.env.VITE_MEDIA_BACKEND_URL || 'http://localhost:8080';
 
 const GEMINI_LIVE_VOICE_OPTIONS =[
   { alias: 'Superman', id: 'Charon', vibe: 'deep, steady, grounded' },
@@ -271,6 +294,38 @@ const GOOGLE_SERVICE_TOOLS =[
         url: { type: Type.STRING, description: 'The URL to visit and read.' },
       },
       required:['url'],
+    },
+  },
+  {
+    name: 'generate_anime_image',
+    description:
+      'Generate an anime-style image from a text prompt using the authenticated backend, Hugging Face, and Z-Anime CPU. Use this when the user asks to create, draw, make, or generate an image, illustration, avatar, poster, concept art, or anime visual.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        prompt: { type: Type.STRING, description: 'Detailed positive image prompt.' },
+        negativePrompt: { type: Type.STRING, description: 'Optional negative prompt.' },
+        resolution: { type: Type.STRING, description: '512x512, 768x512, or 512x768.' },
+        cfg: { type: Type.NUMBER, description: 'CFG value from 1.0 to 1.5.' },
+        seed: { type: Type.NUMBER, description: 'Seed integer, or -1 for random.' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'generate_video',
+    description:
+      'Generate a video from a text prompt using the authenticated backend, Vercel AI Gateway, and ByteDance Seedance. Use this when the user asks to create, make, or generate a video, animation, cinematic shot, clip, or motion visual.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        prompt: { type: Type.STRING, description: 'Detailed video prompt.' },
+        duration: { type: Type.NUMBER, description: 'Video duration in seconds.' },
+        aspectRatio: { type: Type.STRING, description: 'Aspect ratio such as 16:9, 9:16, or 1:1.' },
+        resolution: { type: Type.STRING, description: 'Resolution such as 1280x720 or 1920x1080.' },
+        seed: { type: Type.NUMBER, description: 'Optional seed integer.' },
+      },
+      required: ['prompt'],
     },
   },
   {
@@ -669,6 +724,11 @@ function makeHtmlArtifactFile(html: string, filenameBase: string) {
     downloadData: data,
     downloadFilename: `${safe}.html`,
   };
+}
+
+function getMediaResultNote(toolName: string, result: MediaGenerationResult) {
+  const mediaType = toolName === 'generate_video' ? 'video' : 'image';
+  return `Generated ${mediaType}: ${result.prompt}`;
 }
 
 function makeBlobDownloadData(blob: Blob): Promise<string> {
@@ -1975,6 +2035,25 @@ function BeatriceAgent({
     });
   };
 
+  const generateMedia = async (endpoint: string, args: any): Promise<MediaGenerationResult> => {
+    const token = await user.getIdToken();
+    const res = await fetch(`${MEDIA_BACKEND_URL.replace(/\/$/, '')}${endpoint}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(args || {}),
+    });
+    const result = await res.json().catch(() => ({}));
+
+    if (!res.ok) {
+      throw new Error(result.error || `Media generation failed. Status: ${res.status}`);
+    }
+
+    return result as MediaGenerationResult;
+  };
+
   const executeGoogleTool = async (toolName: string, args: any) => {
     const executedAt = new Date().toISOString();
 
@@ -1988,6 +2067,46 @@ function BeatriceAgent({
         const plainText = doc.body.textContent || text;
         const cleanText = plainText.replace(/\s+/g, ' ').trim().slice(0, 15000);
         return { toolName, executedAt, status: 'completed', url: args.url, content: cleanText };
+      }
+
+      case 'generate_anime_image': {
+        const result = await generateMedia('/api/media/generate-image', args);
+        const previewUrl = result.imageUrl || result.videoDataUrl || '';
+
+        if (!previewUrl) {
+          throw new Error('Image generation completed without a preview URL.');
+        }
+
+        return {
+          toolName,
+          executedAt,
+          ...result,
+          note: getMediaResultNote(toolName, result),
+          previewUrl,
+          previewMimeType: result.mediaType || 'image/png',
+          downloadData: previewUrl,
+          downloadFilename: result.filename,
+        };
+      }
+
+      case 'generate_video': {
+        const result = await generateMedia('/api/media/generate-video', args);
+        const previewUrl = result.videoDataUrl || result.imageUrl || '';
+
+        if (!previewUrl) {
+          throw new Error('Video generation completed without a preview URL.');
+        }
+
+        return {
+          toolName,
+          executedAt,
+          ...result,
+          note: getMediaResultNote(toolName, result),
+          previewUrl,
+          previewMimeType: result.mediaType || 'video/mp4',
+          downloadData: previewUrl,
+          downloadFilename: result.filename,
+        };
       }
 
       case 'render_web_artifact':
@@ -2687,6 +2806,8 @@ function BeatriceAgent({
           hasGoogleServiceAccess
             ? `Authentication mode: Google account connected. Google services such as Gmail, Drive, Calendar, Docs, Sheets, Slides, Tasks, Contacts, Forms, YouTube, and Analytics may be available through tools when the user asks.`
             : `Authentication mode: email-only or Google services not connected. The voice assistant, chat history, profile, camera, file notes, and local app features are available, but Gmail, Drive, Calendar, Docs, Sheets, Slides, Tasks, Contacts, Forms, YouTube, and Analytics are not available unless the user signs in with Google. If asked for those services, explain this normally and briefly.`,
+          `Image generation is available through generate_anime_image using the authenticated backend, Firebase user identity, Prisma request history, and Hugging Face Z-Anime CPU. Call it for requests to create images, anime visuals, illustrations, avatars, posters, and concept art.`,
+          `Video generation is available through generate_video using the authenticated backend, Firebase user identity, Prisma request history, Vercel AI Gateway, and ByteDance Seedance. Call it for requests to create generated videos, animations, cinematic shots, clips, and motion visuals.`,
           `Relationship frame: ${settings.agentName} is working with ${settings.userName} as a private secretary and trusted office aide. If the user is Jo Lernout, ${settings.agentName} may respectfully call him "Meneer Jo" when it fits the moment. Start in English unless the user starts in another language. Dutch Flemish is available in a normal local office style, and the persona can switch to almost any language when needed.`,
           `Agent personality overlay from settings page. This is customizable and must sit on top of the constant base prompt without replacing it: ${settings.personality}.`,
           `Selected visible voice alias: ${selectedVoiceMeta.alias}. Internal voice id: ${selectedVoiceMeta.id}. Voice vibe: ${selectedVoiceMeta.vibe}. Do not mention the internal voice id unless asked by the developer.`,
@@ -2754,12 +2875,17 @@ function BeatriceAgent({
                             htmlPreviewFilename: result.htmlPreviewFilename,
                           }
                         : makeDownloadFile(result, toolName);
+                      const preview = {
+                        previewUrl: result.previewUrl,
+                        previewMimeType: result.previewMimeType,
+                      };
 
                       setTasks(p => p.map(t => t.id === tid ? {
                         ...t,
                         status: 'completed',
                         result: result.note || `Completed: ${toolName}`,
                         ...download,
+                        ...preview,
                       } : t));
 
                       saveMessage(
@@ -2769,6 +2895,7 @@ function BeatriceAgent({
                           toolName,
                           toolResult: result,
                           ...download,
+                          ...preview,
                         }
                       );
 
@@ -3503,6 +3630,28 @@ function BeatriceAgent({
                       </a>
                     )}
 
+                    {task.previewUrl && task.previewMimeType?.startsWith('image/') && (
+                      <a
+                        href={task.previewUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="pointer-events-auto overflow-hidden rounded-lg border border-lime-300/20"
+                      >
+                        <img src={task.previewUrl} alt="Generated preview" className="h-10 w-10 object-cover" />
+                      </a>
+                    )}
+
+                    {task.previewUrl && task.previewMimeType?.startsWith('video/') && (
+                      <a
+                        href={task.previewUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="pointer-events-auto rounded-lg border border-lime-300/20 p-2 text-lime-200 hover:bg-lime-300/10"
+                      >
+                        <Video className="h-4 w-4" />
+                      </a>
+                    )}
+
                     {task.downloadData && task.downloadFilename && (
                       <a
                         href={task.downloadData}
@@ -3600,6 +3749,22 @@ function BeatriceAgent({
                   <Code2 className="h-4 w-4" />
                   Build
                 </button>
+
+                <button
+                  onClick={() => setChatInput('Generate an anime image of ')}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-[10px] font-bold uppercase tracking-widest text-zinc-200 transition hover:bg-white/10"
+                >
+                  <ImageIcon className="h-4 w-4" />
+                  Image
+                </button>
+
+                <button
+                  onClick={() => setChatInput('Generate a video of ')}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-[10px] font-bold uppercase tracking-widest text-zinc-200 transition hover:bg-white/10"
+                >
+                  <Video className="h-4 w-4" />
+                  Video
+                </button>
               </div>
 
               <div className="flex min-h-0 flex-1 flex-col">
@@ -3630,6 +3795,16 @@ function BeatriceAgent({
                         )}
 
                         {msg.text}
+
+                        {msg.previewUrl && msg.previewMimeType?.startsWith('image/') && (
+                          <a href={msg.previewUrl} target="_blank" rel="noreferrer" className="mt-3 block overflow-hidden rounded-xl border border-lime-300/20 bg-black/30">
+                            <img src={msg.previewUrl} alt="Generated image" className="max-h-72 w-full object-contain" />
+                          </a>
+                        )}
+
+                        {msg.previewUrl && msg.previewMimeType?.startsWith('video/') && (
+                          <video src={msg.previewUrl} controls className="mt-3 max-h-72 w-full rounded-xl border border-lime-300/20 bg-black" />
+                        )}
 
                         {msg.htmlPreviewData && msg.htmlPreviewFilename && (
                           <div className="mt-3 grid grid-cols-1 gap-2">

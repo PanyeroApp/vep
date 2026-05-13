@@ -1,0 +1,40 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum GenerationType {
+  IMAGE
+  VIDEO
+}
+
+enum GenerationStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+model GenerationRequest {
+  id          String           @id @default(cuid())
+  firebaseUid String
+  email       String?
+  type        GenerationType
+  status      GenerationStatus @default(PENDING)
+  prompt      String
+  model       String
+  provider    String?
+  mediaUrl    String?
+  mediaType   String?
+  filename    String?
+  error       String?
+  metadata    Json?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@index([firebaseUid, createdAt])
+  @@index([type, createdAt])
+}
