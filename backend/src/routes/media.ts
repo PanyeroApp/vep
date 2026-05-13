@@ -189,6 +189,79 @@ mediaRouter.post('/generate-video', async (req, res) => {
   }
 });
 
+mediaRouter.post('/proxy', async (req, res) => {
+  const service = firstString(req.body?.service);
+  const path = firstString(req.body?.path);
+  const method = firstString(req.body?.method) || 'GET';
+  const googleAccessToken = firstString(req.body?.googleAccessToken);
+  const body = req.body?.body;
+
+  if (!service || !path || !googleAccessToken) {
+    res.status(400).json({ error: 'service, path, and googleAccessToken are required' });
+    return;
+  }
+
+  if (!/^(GET|POST|PUT|PATCH|DELETE)$/i.test(method)) {
+    res.status(400).json({ error: 'Unsupported proxy method' });
+    return;
+  }
+
+  const baseUrl = getServiceBaseUrl(service);
+
+  if (!baseUrl || !path.startsWith('/')) {
+    res.status(400).json({ error: 'Unsupported proxy service or path' });
+    return;
+  }
+
+  const upstream = await fetch(`${baseUrl.replace(/\/$/, '')}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${googleAccessToken}`,
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+  const buffer = Buffer.from(await upstream.arrayBuffer());
+
+  res.status(upstream.status);
+  res.setHeader('Content-Type', contentType);
+  res.send(buffer);
+});
+
+mediaRouter.post('/browse-url', async (req, res) => {
+  const url = firstString(req.body?.url);
+
+  if (!url) {
+    res.status(400).json({ error: 'URL is required' });
+    return;
+  }
+
+  const parsed = new URL(url);
+
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    res.status(400).json({ error: 'Only HTTP and HTTPS URLs are supported' });
+    return;
+  }
+
+  const upstream = await fetch(parsed);
+
+  if (!upstream.ok) {
+    res.status(upstream.status).json({ error: `Failed to fetch URL. Status: ${upstream.status}` });
+    return;
+  }
+
+  const html = await upstream.text();
+  const cleanText = html.replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 15000);
+
+  res.json({ content: cleanText });
+});
+
 function getGradioFileUrl(file: unknown) {
   if (!file || typeof file !== 'object') return '';
   const url = firstString(getStringField(file, 'url'), getStringField(file, 'data'), getStringField(file, 'path'));
@@ -255,4 +328,31 @@ async function markFailed(id: string, error: unknown) {
       error: errorMessage(error),
     },
   });
+}
+
+function getServiceBaseUrl(service: string) {
+  switch (service) {
+    case 'google':
+      return env.googleApiBaseUrl;
+    case 'gmail':
+      return env.gmailApiBaseUrl;
+    case 'docs':
+      return env.docsApiBaseUrl;
+    case 'sheets':
+      return env.sheetsApiBaseUrl;
+    case 'slides':
+      return env.slidesApiBaseUrl;
+    case 'tasks':
+      return env.tasksApiBaseUrl;
+    case 'people':
+      return env.peopleApiBaseUrl;
+    case 'forms':
+      return env.formsApiBaseUrl;
+    case 'youtube':
+      return env.youtubeApiBaseUrl;
+    case 'analytics':
+      return env.analyticsApiBaseUrl;
+    default:
+      return '';
+  }
 }

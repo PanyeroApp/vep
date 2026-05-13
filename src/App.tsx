@@ -117,6 +117,11 @@ const EBURON_LOGO_URL = 'https://eburon.ai/icon-eburon.svg';
 const PRODUCT_BRAND = 'VEP';
 const PRODUCT_FULL_NAME = 'Virtual Employee Persona';
 const MEDIA_BACKEND_URL = import.meta.env.VITE_MEDIA_BACKEND_URL || 'http://localhost:8080';
+const BACKEND_MEDIA_API_BASE = import.meta.env.VITE_BACKEND_MEDIA_API_BASE || '/api/media';
+const MEDIA_GENERATE_IMAGE_PATH = import.meta.env.VITE_MEDIA_GENERATE_IMAGE_PATH || `${BACKEND_MEDIA_API_BASE}/generate-image`;
+const MEDIA_GENERATE_VIDEO_PATH = import.meta.env.VITE_MEDIA_GENERATE_VIDEO_PATH || `${BACKEND_MEDIA_API_BASE}/generate-video`;
+const BACKEND_PROXY_PATH = import.meta.env.VITE_BACKEND_PROXY_PATH || `${BACKEND_MEDIA_API_BASE}/proxy`;
+const BACKEND_BROWSE_URL_PATH = import.meta.env.VITE_BACKEND_BROWSE_URL_PATH || `${BACKEND_MEDIA_API_BASE}/browse-url`;
 
 const GEMINI_LIVE_VOICE_OPTIONS =[
   { alias: 'Superman', id: 'Charon', vibe: 'deep, steady, grounded' },
@@ -1894,19 +1899,37 @@ function BeatriceAgent({
     setChatInput('');
   };
 
-  const googleFetch = async (url: string, options: RequestInit = {}) => {
-    const token = localStorage.getItem('googleAccessToken');
-
-    if (!token) {
-      throw new Error('Google services are not connected. Sign in with Google again from Profile.');
-    }
-
-    const res = await fetch(url, {
+  const backendFetch = async (path: string, options: RequestInit = {}) => {
+    const token = await user.getIdToken();
+    const res = await fetch(`${MEDIA_BACKEND_URL.replace(/\/$/, '')}${path}`, {
       ...options,
       headers: {
         Authorization: `Bearer ${token}`,
         ...(options.headers || {}),
       },
+    });
+
+    return res;
+  };
+
+  const googleFetch = async (service: string, path: string, options: RequestInit = {}) => {
+    const googleAccessToken = localStorage.getItem('googleAccessToken');
+
+    if (!googleAccessToken) {
+      throw new Error('Google services are not connected. Sign in with Google again from Profile.');
+    }
+
+    const body = options.body ? JSON.parse(String(options.body)) : undefined;
+    const res = await backendFetch(BACKEND_PROXY_PATH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        service,
+        path,
+        method: options.method || 'GET',
+        googleAccessToken,
+        body,
+      }),
     });
 
     if (res.status === 401 || res.status === 403) {
@@ -1924,8 +1947,8 @@ function BeatriceAgent({
     return res;
   };
 
-  const googleJson = async (url: string, options: RequestInit = {}) => {
-    const res = await googleFetch(url, {
+  const googleJson = async (service: string, path: string, options: RequestInit = {}) => {
+    const res = await googleFetch(service, path, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
@@ -1940,19 +1963,20 @@ function BeatriceAgent({
   const searchDriveFirst = async (q: string) => {
     const escaped = q.replace(/'/g, "\\'");
     const result = await googleJson(
-      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`name contains '${escaped}' and trashed = false`)}&fields=files(id,name,mimeType,webViewLink,webContentLink,modifiedTime)&pageSize=1`
+      'google',
+      `/drive/v3/files?q=${encodeURIComponent(`name contains '${escaped}' and trashed = false`)}&fields=files(id,name,mimeType,webViewLink,webContentLink,modifiedTime)&pageSize=1`
     );
     return result.files?.[0] || null;
   };
 
   const createGoogleDoc = async (title: string, content: string) => {
-    const doc = await googleJson('https://docs.googleapis.com/v1/documents', {
+    const doc = await googleJson('docs', '/v1/documents', {
       method: 'POST',
       body: JSON.stringify({ title }),
     });
 
     if (content?.trim()) {
-      await googleJson(`https://docs.googleapis.com/v1/documents/${doc.documentId}:batchUpdate`, {
+      await googleJson('docs', `/v1/documents/${doc.documentId}:batchUpdate`, {
         method: 'POST',
         body: JSON.stringify({
           requests:[
@@ -1968,7 +1992,8 @@ function BeatriceAgent({
     }
 
     const file = await googleJson(
-      `https://www.googleapis.com/drive/v3/files/${doc.documentId}?fields=id,name,mimeType,webViewLink`
+      'google',
+      `/drive/v3/files/${doc.documentId}?fields=id,name,mimeType,webViewLink`
     );
 
     return { ...doc, driveFile: file };
@@ -1976,7 +2001,8 @@ function BeatriceAgent({
 
   const exportDriveFile = async (fileId: string, mimeType: string) => {
     const res = await googleFetch(
-      `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=${encodeURIComponent(mimeType)}`
+      'google',
+      `/drive/v3/files/${fileId}/export?mimeType=${encodeURIComponent(mimeType)}`
     );
     return res.blob();
   };
@@ -1997,7 +2023,8 @@ function BeatriceAgent({
       `--${boundary}--`;
 
     return googleFetch(
-      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,webContentLink',
+      'google',
+      '/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,webContentLink',
       {
         method: 'POST',
         headers: {
@@ -2029,18 +2056,16 @@ function BeatriceAgent({
   }) => {
     const raw = buildEmailRaw({ to, subject, body, cc, bcc, attachment });
 
-    return googleJson('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    return googleJson('gmail', '/gmail/v1/users/me/messages/send', {
       method: 'POST',
       body: JSON.stringify({ raw }),
     });
   };
 
   const generateMedia = async (endpoint: string, args: any): Promise<MediaGenerationResult> => {
-    const token = await user.getIdToken();
-    const res = await fetch(`${MEDIA_BACKEND_URL.replace(/\/$/, '')}${endpoint}`, {
+    const res = await backendFetch(endpoint, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(args || {}),
@@ -2059,18 +2084,19 @@ function BeatriceAgent({
 
     switch (toolName) {
       case 'browse_url': {
-        const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(args.url)}`;
-        const res = await fetch(proxyUrl);
+        const res = await backendFetch(BACKEND_BROWSE_URL_PATH, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: args.url }),
+        });
         if (!res.ok) throw new Error(`Failed to fetch URL. Status: ${res.status}`);
-        const text = await res.text();
-        const doc = new DOMParser().parseFromString(text, 'text/html');
-        const plainText = doc.body.textContent || text;
-        const cleanText = plainText.replace(/\s+/g, ' ').trim().slice(0, 15000);
+        const result = await res.json();
+        const cleanText = String(result.content || '');
         return { toolName, executedAt, status: 'completed', url: args.url, content: cleanText };
       }
 
       case 'generate_anime_image': {
-        const result = await generateMedia('/api/media/generate-image', args);
+        const result = await generateMedia(MEDIA_GENERATE_IMAGE_PATH, args);
         const previewUrl = result.imageUrl || result.videoDataUrl || '';
 
         if (!previewUrl) {
@@ -2090,7 +2116,7 @@ function BeatriceAgent({
       }
 
       case 'generate_video': {
-        const result = await generateMedia('/api/media/generate-video', args);
+        const result = await generateMedia(MEDIA_GENERATE_VIDEO_PATH, args);
         const previewUrl = result.videoDataUrl || result.imageUrl || '';
 
         if (!previewUrl) {
@@ -2169,13 +2195,15 @@ function BeatriceAgent({
         const queryText = args?.query || '';
         const limit = Math.min(Number(args?.limit || 10), 20);
         const list = await googleJson(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${limit}${queryText ? `&q=${encodeURIComponent(queryText)}` : ''}`
+          'gmail',
+          `/gmail/v1/users/me/messages?maxResults=${limit}${queryText ? `&q=${encodeURIComponent(queryText)}` : ''}`
         );
 
         const messages = await Promise.all(
           (list.messages ||[]).map(async (m: any) => {
             const msg = await googleJson(
-              `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`
+              'gmail',
+              `/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`
             );
 
             const headers = msg.payload?.headers ||[];
@@ -2222,7 +2250,7 @@ function BeatriceAgent({
           bcc: args.bcc,
         });
 
-        const result = await googleJson('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
+        const result = await googleJson('gmail', '/gmail/v1/users/me/drafts', {
           method: 'POST',
           body: JSON.stringify({ message: { raw } }),
         });
@@ -2233,7 +2261,8 @@ function BeatriceAgent({
       case 'calendar_check_schedule': {
         const range = readableDateRange(args?.date, args?.timeMin, args?.timeMax);
         const events = await googleJson(
-          `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=20&timeMin=${encodeURIComponent(range.timeMin)}&timeMax=${encodeURIComponent(range.timeMax)}`
+          'google',
+          `/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=20&timeMin=${encodeURIComponent(range.timeMin)}&timeMax=${encodeURIComponent(range.timeMax)}`
         );
 
         return { toolName, executedAt, status: 'completed', range, events: events.items ||[] };
@@ -2265,7 +2294,8 @@ function BeatriceAgent({
         }
 
         const result = await googleJson(
-          `https://www.googleapis.com/calendar/v3/calendars/primary/events${args.addMeet ? '?conferenceDataVersion=1' : ''}`,
+          'google',
+          `/calendar/v3/calendars/primary/events${args.addMeet ? '?conferenceDataVersion=1' : ''}`,
           {
             method: 'POST',
             body: JSON.stringify(body),
@@ -2281,7 +2311,8 @@ function BeatriceAgent({
         if (!eventId && args.searchQuery) {
           const now = new Date().toISOString();
           const found = await googleJson(
-            `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=10&timeMin=${encodeURIComponent(now)}&q=${encodeURIComponent(args.searchQuery)}`
+            'google',
+            `/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=10&timeMin=${encodeURIComponent(now)}&q=${encodeURIComponent(args.searchQuery)}`
           );
 
           eventId = found.items?.[0]?.id;
@@ -2289,7 +2320,7 @@ function BeatriceAgent({
 
         if (!eventId) throw new Error('No calendar event found to update.');
 
-        const current = await googleJson(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`);
+        const current = await googleJson('google', `/calendar/v3/calendars/primary/events/${eventId}`);
 
         const patched = {
           ...current,
@@ -2300,7 +2331,7 @@ function BeatriceAgent({
           end: args.newEndTime ? { ...current.end, dateTime: args.newEndTime } : current.end,
         };
 
-        const result = await googleJson(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`, {
+        const result = await googleJson('google', `/calendar/v3/calendars/primary/events/${eventId}`, {
           method: 'PUT',
           body: JSON.stringify(patched),
         });
@@ -2324,7 +2355,8 @@ function BeatriceAgent({
         }
 
         const result = await googleJson(
-          `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`name contains '${escaped}' and trashed = false${mimeClause}`)}&fields=files(id,name,mimeType,webViewLink,webContentLink,modifiedTime,size)&pageSize=${limit}`
+          'google',
+          `/drive/v3/files?q=${encodeURIComponent(`name contains '${escaped}' and trashed = false${mimeClause}`)}&fields=files(id,name,mimeType,webViewLink,webContentLink,modifiedTime,size)&pageSize=${limit}`
         );
 
         return { toolName, executedAt, status: 'completed', files: result.files ||[] };
@@ -2341,7 +2373,8 @@ function BeatriceAgent({
         if (!fileId) throw new Error('No file id or matching file name found.');
 
         const meta = await googleJson(
-          `https://www.googleapis.com/drive/v3/files/${fileId}?fields=id,name,mimeType,webViewLink,webContentLink,size`
+          'google',
+          `/drive/v3/files/${fileId}?fields=id,name,mimeType,webViewLink,webContentLink,size`
         );
 
         const exportMimeType = args.exportMimeType || (
@@ -2371,7 +2404,7 @@ function BeatriceAgent({
           };
         }
 
-        const res = await googleFetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`);
+        const res = await googleFetch('google', `/drive/v3/files/${fileId}?alt=media`);
         const blob = await res.blob();
         const downloadData = await makeBlobDownloadData(blob);
 
@@ -2449,10 +2482,10 @@ function BeatriceAgent({
         if (!documentId) throw new Error('No document id or matching title found.');
 
         if (args.mode === 'replace') {
-          const doc = await googleJson(`https://docs.googleapis.com/v1/documents/${documentId}`);
+          const doc = await googleJson('docs', `/v1/documents/${documentId}`);
           const endIndex = doc.body?.content?.slice(-1)?.[0]?.endIndex || 1;
 
-          await googleJson(`https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`, {
+          await googleJson('docs', `/v1/documents/${documentId}:batchUpdate`, {
             method: 'POST',
             body: JSON.stringify({
               requests:[
@@ -2471,7 +2504,7 @@ function BeatriceAgent({
             }),
           });
         } else {
-          await googleJson(`https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`, {
+          await googleJson('docs', `/v1/documents/${documentId}:batchUpdate`, {
             method: 'POST',
             body: JSON.stringify({
               requests:[
@@ -2487,7 +2520,8 @@ function BeatriceAgent({
         }
 
         const meta = await googleJson(
-          `https://www.googleapis.com/drive/v3/files/${documentId}?fields=id,name,mimeType,webViewLink`
+          'google',
+          `/drive/v3/files/${documentId}?fields=id,name,mimeType,webViewLink`
         );
 
         return { toolName, executedAt, status: 'completed', documentId, file: meta };
@@ -2505,7 +2539,8 @@ function BeatriceAgent({
 
         const range = args.range || 'A1:Z100';
         const result = await googleJson(
-          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}`
+          'sheets',
+          `/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}`
         );
 
         return { toolName, executedAt, status: 'completed', spreadsheetId, range, values: result.values ||[] };
@@ -2513,7 +2548,8 @@ function BeatriceAgent({
 
       case 'sheets_update': {
         const result = await googleJson(
-          `https://sheets.googleapis.com/v4/spreadsheets/${args.spreadsheetId}/values/${encodeURIComponent(args.range)}?valueInputOption=USER_ENTERED`,
+          'sheets',
+          `/v4/spreadsheets/${args.spreadsheetId}/values/${encodeURIComponent(args.range)}?valueInputOption=USER_ENTERED`,
           {
             method: 'PUT',
             body: JSON.stringify({
@@ -2526,7 +2562,7 @@ function BeatriceAgent({
       }
 
       case 'slides_create': {
-        const presentation = await googleJson('https://slides.googleapis.com/v1/presentations', {
+        const presentation = await googleJson('slides', '/v1/presentations', {
           method: 'POST',
           body: JSON.stringify({ title: args.title }),
         });
@@ -2536,12 +2572,12 @@ function BeatriceAgent({
 
       case 'tasks_list': {
         const listId = args.listId || '@default';
-        const result = await googleJson(`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`);
+        const result = await googleJson('tasks', `/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`);
         return { toolName, executedAt, status: 'completed', tasks: result.items ||[] };
       }
 
       case 'tasks_create': {
-        const result = await googleJson('https://tasks.googleapis.com/tasks/v1/lists/@default/tasks', {
+        const result = await googleJson('tasks', '/tasks/v1/lists/@default/tasks', {
           method: 'POST',
           body: JSON.stringify({
             title: args.title,
@@ -2555,7 +2591,8 @@ function BeatriceAgent({
 
       case 'contacts_search': {
         const result = await googleJson(
-          `https://people.googleapis.com/v1/people:searchContacts?query=${encodeURIComponent(args.query)}&readMask=names,emailAddresses,phoneNumbers,organizations`
+          'people',
+          `/v1/people:searchContacts?query=${encodeURIComponent(args.query)}&readMask=names,emailAddresses,phoneNumbers,organizations`
         );
 
         return { toolName, executedAt, status: 'completed', contacts: result.results ||[] };
@@ -2571,7 +2608,8 @@ function BeatriceAgent({
           .map((email: string) => ({ email }));
 
         const result = await googleJson(
-          'https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1',
+          'google',
+          '/calendar/v3/calendars/primary/events?conferenceDataVersion=1',
           {
             method: 'POST',
             body: JSON.stringify({
@@ -2595,14 +2633,15 @@ function BeatriceAgent({
       case 'youtube_search': {
         const limit = Math.min(Number(args.limit || 5), 20);
         const result = await googleJson(
-          `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${limit}&q=${encodeURIComponent(args.query)}`
+          'youtube',
+          `/search?part=snippet&type=video&maxResults=${limit}&q=${encodeURIComponent(args.query)}`
         );
 
         return { toolName, executedAt, status: 'completed', videos: result.items ||[] };
       }
 
       case 'forms_create': {
-        const result = await googleJson('https://forms.googleapis.com/v1/forms', {
+        const result = await googleJson('forms', '/v1/forms', {
           method: 'POST',
           body: JSON.stringify({
             info: {
@@ -2626,7 +2665,8 @@ function BeatriceAgent({
           .filter((d: any) => d.name);
 
         const result = await googleJson(
-          `https://analyticsdata.googleapis.com/v1beta/properties/${args.propertyId}:runReport`,
+          'analytics',
+          `/v1beta/properties/${args.propertyId}:runReport`,
           {
             method: 'POST',
             body: JSON.stringify({

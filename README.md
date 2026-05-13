@@ -15,7 +15,7 @@ View your app in AI Studio: https://ai.studio/apps/ca79bb92-63d8-4532-a139-e0849
 
 1. Install dependencies:
    `npm install`
-2. Set the `GEMINI_API_KEY` in `.env.local` to your Gemini API key and set `VITE_MEDIA_BACKEND_URL` to the backend URL.
+2. Set the `GEMINI_API_KEY` in `.env.local` to your Gemini API key and set `VITE_MEDIA_BACKEND_URL` to the backend URL. Keep the frontend static: only `VITE_*` backend path/base URL values belong in the browser bundle.
 3. Run the app:
    `npm run dev`
 
@@ -29,3 +29,11 @@ The media generation API runs in `backend/` and keeps Hugging Face, Vercel AI Ga
    `docker compose up --build`
 
 The frontend sends the signed-in Firebase user's ID token to the backend. The backend verifies it with Firebase Admin, stores generation records in Prisma/Postgres, then calls Hugging Face image generation or Vercel AI Gateway video generation.
+
+User-facing API paths are backend-owned:
+- `POST /api/media/generate-image`
+- `POST /api/media/generate-video`
+- `POST /api/media/browse-url`
+- `POST /api/media/proxy`
+
+The browser calls these through `VITE_MEDIA_BACKEND_URL` plus the `VITE_*_PATH` values in `.env.example`; upstream provider URLs and API secrets stay in `backend/.env`.
