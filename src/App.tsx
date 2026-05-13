@@ -104,6 +104,30 @@ interface MediaGenerationResult {
   aspectRatio?: string;
 }
 
+interface SignatureArea {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  confidence?: number;
+  detector?: string;
+}
+
+interface PreparedSignatureDocument {
+  documentId: string;
+  originalName: string;
+  detector: string;
+  signatureArea: SignatureArea;
+  pageCount: number;
+  previewMimeType: string;
+  previewDataUrl: string;
+  pageSize: {
+    width: number;
+    height: number;
+  };
+}
+
 interface AgentSettings {
   userName: string;
   agentName: string;
@@ -122,6 +146,7 @@ const MEDIA_GENERATE_IMAGE_PATH = import.meta.env.VITE_MEDIA_GENERATE_IMAGE_PATH
 const MEDIA_GENERATE_VIDEO_PATH = import.meta.env.VITE_MEDIA_GENERATE_VIDEO_PATH || `${BACKEND_MEDIA_API_BASE}/generate-video`;
 const BACKEND_PROXY_PATH = import.meta.env.VITE_BACKEND_PROXY_PATH || `${BACKEND_MEDIA_API_BASE}/proxy`;
 const BACKEND_BROWSE_URL_PATH = import.meta.env.VITE_BACKEND_BROWSE_URL_PATH || `${BACKEND_MEDIA_API_BASE}/browse-url`;
+const BACKEND_SIGNATURE_API_BASE = import.meta.env.VITE_BACKEND_SIGNATURE_API_BASE || '/api/signature';
 
 const GEMINI_LIVE_VOICE_OPTIONS =[
   { alias: 'Superman', id: 'Charon', vibe: 'deep, steady, grounded' },
@@ -629,9 +654,21 @@ const GOOGLE_SERVICE_TOOLS =[
     },
   },
   {
+    name: 'prepare_esignature_document',
+    description:
+      'Start a real e-signature workflow. The user must upload a PDF or image document, the backend detects the signature area with the server-side YOLO signature detector, and the frontend creates a signing artifact that applies the signature to the output PDF.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        reason: { type: Type.STRING, description: 'Short reason the document needs to be signed.' },
+      },
+      required:[],
+    },
+  },
+  {
     name: 'create_contract_document',
     description:
-      'Create a full contract document, save it as a document in the user drive, export it as PDF, optionally email it, and return a downloadable PDF in chat.',
+      'Create a full contract document, save it as a document in the user drive, export it as PDF, optionally email it, and return a downloadable PDF in chat. If the user asks to e-sign an existing document, call prepare_esignature_document instead so the user uploads the document and signs the detected area.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -782,6 +819,331 @@ function arrayBufferToBase64(buffer: ArrayBuffer) {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
+}
+
+function escapeHtml(value: string) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function makeEsignatureArtifactHtml(document: PreparedSignatureDocument, backendBaseUrl: string, signatureBasePath: string) {
+  const area = document.signatureArea;
+  const safeTitle = escapeHtml(`Sign ${document.originalName}`);
+  const documentJson = JSON.stringify({
+    documentId: document.documentId,
+    originalName: document.originalName,
+    previewDataUrl: document.previewDataUrl,
+    signatureArea: area,
+    backendBaseUrl: backendBaseUrl.replace(/\/$/, ''),
+    signatureBasePath,
+  });
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeTitle}</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; background: #050506; color: #f4f4f5; }
+    .shell { max-width: 1120px; margin: 0 auto; padding: 28px; }
+    .hero { display: flex; justify-content: space-between; gap: 20px; align-items: center; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 22px; }
+    p { color: #a1a1aa; line-height: 1.5; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; }
+    .panel { border: 1px solid rgba(190,242,100,.18); background: rgba(255,255,255,.04); border-radius: 24px; overflow: hidden; }
+    .document { position: relative; min-height: 720px; background: #111; }
+    iframe { width: 100%; height: 760px; border: 0; background: white; }
+    .box { position: absolute; border: 2px solid #bef264; background: rgba(190,242,100,.16); border-radius: 10px; box-shadow: 0 0 0 9999px rgba(0,0,0,.14); cursor: move; }
+    .box::after { content: "Detected signature area"; position: absolute; left: 0; top: -30px; background: #bef264; color: #111827; padding: 5px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; }
+    .side { padding: 18px; }
+    canvas { width: 100%; height: 160px; border-radius: 18px; border: 1px solid rgba(255,255,255,.16); background: #fff; touch-action: none; }
+    button, a.button { display: inline-flex; justify-content: center; align-items: center; gap: 8px; width: 100%; border: 0; border-radius: 16px; padding: 13px 16px; margin-top: 10px; background: #bef264; color: #111827; font-weight: 900; text-transform: uppercase; letter-spacing: .08em; cursor: pointer; text-decoration: none; }
+    button.secondary { background: rgba(255,255,255,.08); color: #f4f4f5; border: 1px solid rgba(255,255,255,.1); }
+    button:disabled { opacity: .55; cursor: wait; }
+    .status { min-height: 44px; margin-top: 12px; color: #d4d4d8; font-size: 13px; white-space: pre-wrap; }
+    .meta { color: #a1a1aa; font-size: 12px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } iframe { height: 620px; } }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <section class="hero">
+      <div>
+        <h1>${safeTitle}</h1>
+        <p>Review the uploaded document, draw your signature, then submit. The backend will place it into the YOLO-detected signature area and return a signed PDF.</p>
+      </div>
+    </section>
+    <section class="grid">
+      <div class="panel document" id="documentWrap">
+        <iframe id="preview" title="Document preview"></iframe>
+        <div class="box" id="signatureBox" aria-label="Detected signature area"></div>
+      </div>
+      <aside class="panel side">
+        <p class="meta">Detector: ${escapeHtml(document.detector)} · Confidence: ${Math.round((area.confidence || 0) * 100)}% · Page ${area.page}</p>
+        <h2>Sign here</h2>
+        <canvas id="signature" width="720" height="320"></canvas>
+        <button class="secondary" id="clear" type="button">Clear Signature</button>
+        <button id="submit" type="button">Submit Signed PDF</button>
+        <div class="status" id="status">Waiting for signature.</div>
+        <a class="button" id="download" style="display:none" download="${escapeHtml(document.originalName.replace(/\.[^.]+$/, ''))}-signed.pdf">Download Signed PDF</a>
+      </aside>
+    </section>
+  </main>
+  <script>
+    const config = ${documentJson};
+    const preview = document.getElementById('preview');
+    const wrap = document.getElementById('documentWrap');
+    const box = document.getElementById('signatureBox');
+    const canvas = document.getElementById('signature');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const submit = document.getElementById('submit');
+    const download = document.getElementById('download');
+    let dirty = false;
+    let drawing = false;
+
+    preview.src = config.previewDataUrl;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#111827';
+
+    function placeBox() {
+      const rect = wrap.getBoundingClientRect();
+      box.style.left = (config.signatureArea.x * rect.width) + 'px';
+      box.style.top = (config.signatureArea.y * rect.height) + 'px';
+      box.style.width = (config.signatureArea.width * rect.width) + 'px';
+      box.style.height = (config.signatureArea.height * rect.height) + 'px';
+    }
+
+    function pointer(event) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: (event.clientX - rect.left) * (canvas.width / rect.width),
+        y: (event.clientY - rect.top) * (canvas.height / rect.height),
+      };
+    }
+
+    canvas.addEventListener('pointerdown', event => {
+      drawing = true;
+      dirty = true;
+      canvas.setPointerCapture(event.pointerId);
+      const p = pointer(event);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+    });
+    canvas.addEventListener('pointermove', event => {
+      if (!drawing) return;
+      const p = pointer(event);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    });
+    canvas.addEventListener('pointerup', () => { drawing = false; });
+    canvas.addEventListener('pointercancel', () => { drawing = false; });
+    document.getElementById('clear').addEventListener('click', () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      dirty = false;
+      statusEl.textContent = 'Signature cleared.';
+    });
+
+    submit.addEventListener('click', async () => {
+      if (!dirty) {
+        statusEl.textContent = 'Please draw your signature before submitting.';
+        return;
+      }
+      submit.disabled = true;
+      statusEl.textContent = 'Submitting signature to backend...';
+      try {
+        const token = prompt('Paste your Firebase ID token to authorize signing.');
+        if (!token) throw new Error('Firebase ID token is required to submit the signed document.');
+        const response = await fetch(config.backendBaseUrl + config.signatureBasePath + '/' + encodeURIComponent(config.documentId) + '/sign', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + token,
+          },
+          body: JSON.stringify({
+            signatureDataUrl: canvas.toDataURL('image/png'),
+            signatureArea: config.signatureArea,
+          }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Unable to sign document');
+        download.href = result.signedDocumentDataUrl;
+        download.style.display = 'inline-flex';
+        statusEl.textContent = 'Signed PDF is ready. Download it below.';
+      } catch (error) {
+        statusEl.textContent = error.message || String(error);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    window.addEventListener('resize', placeBox);
+    placeBox();
+  </script>
+</body>
+</html>`;
+}
+
+function EsignatureCard({
+  document,
+  onSubmit,
+}: {
+  document: PreparedSignatureDocument;
+  onSubmit: (signatureDataUrl: string, signatureArea: SignatureArea) => Promise<{ signedDocumentDataUrl: string; fileName?: string }>;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [isSigning, setIsSigning] = useState(false);
+  const [status, setStatus] = useState('Draw your signature, then submit it to create the signed PDF.');
+  const [downloadData, setDownloadData] = useState('');
+  const [downloadFilename, setDownloadFilename] = useState('');
+  const hasSignatureRef = useRef(false);
+  const drawingRef = useRef(false);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#111827';
+
+    const pointer = (event: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: (event.clientX - rect.left) * (canvas.width / rect.width),
+        y: (event.clientY - rect.top) * (canvas.height / rect.height),
+      };
+    };
+
+    const down = (event: PointerEvent) => {
+      drawingRef.current = true;
+      hasSignatureRef.current = true;
+      canvas.setPointerCapture(event.pointerId);
+      const p = pointer(event);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+    };
+    const move = (event: PointerEvent) => {
+      if (!drawingRef.current) return;
+      const p = pointer(event);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    };
+    const up = () => {
+      drawingRef.current = false;
+    };
+
+    canvas.addEventListener('pointerdown', down);
+    canvas.addEventListener('pointermove', move);
+    canvas.addEventListener('pointerup', up);
+    canvas.addEventListener('pointercancel', up);
+
+    return () => {
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+    };
+  }, [document.documentId]);
+
+  const clearSignature = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    hasSignatureRef.current = false;
+    setStatus('Signature cleared.');
+    setDownloadData('');
+  };
+
+  const submitSignature = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !hasSignatureRef.current) {
+      setStatus('Please draw your signature before submitting.');
+      return;
+    }
+
+    setIsSigning(true);
+    setStatus('Applying signature to the detected area...');
+    try {
+      const result = await onSubmit(canvas.toDataURL('image/png'), document.signatureArea);
+      setDownloadData(result.signedDocumentDataUrl);
+      setDownloadFilename(result.fileName || `${document.originalName.replace(/\.[^.]+$/, '')}-signed.pdf`);
+      setStatus('Signed PDF is ready.');
+    } catch (error: any) {
+      setStatus(error?.message || 'Unable to sign document.');
+    } finally {
+      setIsSigning(false);
+    }
+  };
+
+  const area = document.signatureArea;
+
+  return (
+    <div className="mt-3 space-y-3 rounded-2xl border border-lime-300/20 bg-black/30 p-3">
+      <div className="text-[10px] font-bold uppercase tracking-widest text-lime-200">
+        E-signature workspace
+      </div>
+      <div className="text-[10px] text-zinc-400">
+        Detector: {document.detector} · Page {area.page} · Confidence {Math.round((area.confidence || 0) * 100)}%
+      </div>
+      <div className="relative overflow-hidden rounded-xl border border-white/10 bg-zinc-950">
+        <iframe src={document.previewDataUrl} title={document.originalName} className="h-72 w-full bg-white" />
+        <div
+          className="pointer-events-none absolute rounded-lg border-2 border-lime-300 bg-lime-300/15"
+          style={{
+            left: `${area.x * 100}%`,
+            top: `${area.y * 100}%`,
+            width: `${area.width * 100}%`,
+            height: `${area.height * 100}%`,
+          }}
+        />
+      </div>
+      <canvas
+        ref={canvasRef}
+        width={720}
+        height={280}
+        className="h-36 w-full touch-none rounded-xl border border-white/10 bg-white"
+      />
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={clearSignature}
+          className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[10px] font-bold uppercase tracking-widest text-zinc-200"
+        >
+          Clear
+        </button>
+        <button
+          type="button"
+          onClick={submitSignature}
+          disabled={isSigning}
+          className="rounded-xl border border-lime-300/20 bg-lime-300/10 px-3 py-2 text-[10px] font-bold uppercase tracking-widest text-lime-200 disabled:opacity-50"
+        >
+          Submit
+        </button>
+      </div>
+      <div className="text-[10px] text-zinc-400">{status}</div>
+      {downloadData && (
+        <a
+          href={downloadData}
+          download={downloadFilename}
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-lime-300/20 bg-lime-300/10 px-3 py-2 text-[10px] font-bold uppercase tracking-widest text-lime-200 transition hover:bg-lime-300/15"
+        >
+          <Download className="h-3.5 w-3.5" />
+          Download Signed PDF
+        </a>
+      )}
+    </div>
+  );
 }
 
 function buildEmailRaw({
@@ -1583,6 +1945,8 @@ function BeatriceAgent({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoIntervalRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const esignFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingEsignReasonRef = useRef('');
 
   const modelTranscriptBufferRef = useRef('');
   const userTranscriptBufferRef = useRef('');
@@ -1959,6 +2323,77 @@ function BeatriceAgent({
   };
 
   const getCurrentUserEmail = () => user.email || '';
+
+  const prepareEsignatureDocument = async (file: File, reason = '') => {
+    const formData = new FormData();
+    formData.append('document', file);
+
+    const res = await backendFetch(`${BACKEND_SIGNATURE_API_BASE}/prepare`, {
+      method: 'POST',
+      body: formData,
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`E-signature prepare failed ${res.status}: ${text || res.statusText}`);
+    }
+
+    const prepared = await res.json() as PreparedSignatureDocument;
+    const note = [
+      `Prepared ${file.name} for e-signature.`,
+      `Signature area detected by ${prepared.detector} on page ${prepared.signatureArea.page}.`,
+      reason ? `Reason: ${reason}` : '',
+      'Draw the signature in the workspace below, submit it, then download the signed PDF.',
+    ].filter(Boolean).join('\n');
+
+    saveMessage('model', note, {
+      toolName: 'prepare_esignature_document',
+      toolResult: prepared,
+    });
+  };
+
+  const handleEsignatureFile = async (file: File) => {
+    const reason = pendingEsignReasonRef.current;
+    pendingEsignReasonRef.current = '';
+    saveMessage('user', `[E-signature document uploaded: ${file.name}]`, {
+      fileName: file.name,
+      fileType: file.type || 'application/octet-stream',
+    });
+    updateLiveTranscript('user', `Uploaded e-signature document: ${file.name}`, 3000);
+
+    try {
+      await prepareEsignatureDocument(file, reason);
+    } catch (error: any) {
+      saveMessage('model', error?.message || 'Unable to prepare the document for e-signature.');
+    }
+  };
+
+  const submitEsignatureDocument = async (documentId: string, signatureDataUrl: string, signatureArea: SignatureArea) => {
+    const res = await backendFetch(`${BACKEND_SIGNATURE_API_BASE}/${encodeURIComponent(documentId)}/sign`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        signatureDataUrl,
+        signatureArea,
+      }),
+    });
+
+    const result = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(result?.error || `E-signature submit failed ${res.status}`);
+    }
+
+    saveMessage('model', 'Signed PDF created and ready to download.', {
+      toolName: 'prepare_esignature_document',
+      toolResult: result,
+      downloadData: result.signedDocumentDataUrl,
+      downloadFilename: result.fileName || 'signed-document.pdf',
+    });
+
+    return result as { signedDocumentDataUrl: string; fileName?: string };
+  };
 
   const searchDriveFirst = async (q: string) => {
     const escaped = q.replace(/'/g, "\\'");
@@ -2714,6 +3149,17 @@ function BeatriceAgent({
         return { toolName, executedAt, status: 'completed', results: output };
       }
 
+      case 'prepare_esignature_document': {
+        pendingEsignReasonRef.current = args?.reason || '';
+        esignFileInputRef.current?.click();
+        return {
+          toolName,
+          executedAt,
+          status: 'awaiting_upload',
+          note: 'Upload the PDF, PNG, or JPEG document you want to e-sign. The backend will detect the signature area, then create a signing page.',
+        };
+      }
+
       case 'create_contract_document': {
         const contractText = buildContractText(args);
         const title = args.title || `${args.contractType || 'Contract'} - ${args.partyA || 'Party A'} and ${args.partyB || 'Party B'}`;
@@ -2848,6 +3294,7 @@ function BeatriceAgent({
             : `Authentication mode: email-only or Google services not connected. The voice assistant, chat history, profile, camera, file notes, and local app features are available, but Gmail, Drive, Calendar, Docs, Sheets, Slides, Tasks, Contacts, Forms, YouTube, and Analytics are not available unless the user signs in with Google. If asked for those services, explain this normally and briefly.`,
           `Image generation is available through generate_anime_image using the authenticated backend, Firebase user identity, Prisma request history, and Hugging Face Z-Anime CPU. Call it for requests to create images, anime visuals, illustrations, avatars, posters, and concept art.`,
           `Video generation is available through generate_video using the authenticated backend, Firebase user identity, Prisma request history, Vercel AI Gateway, and ByteDance Seedance. Call it for requests to create generated videos, animations, cinematic shots, clips, and motion visuals.`,
+          `E-signature is available through prepare_esignature_document. For any request to sign, e-sign, esign, add a signature, or detect a signature field in an existing document, ask the user to upload a PDF, PNG, or JPEG document and call prepare_esignature_document instead of giving generic signature-path guidance.`,
           `Relationship frame: ${settings.agentName} is working with ${settings.userName} as a private secretary and trusted office aide. If the user is Jo Lernout, ${settings.agentName} may respectfully call him "Meneer Jo" when it fits the moment. Start in English unless the user starts in another language. Dutch Flemish is available in a normal local office style, and the persona can switch to almost any language when needed.`,
           `Agent personality overlay from settings page. This is customizable and must sit on top of the constant base prompt without replacing it: ${settings.personality}.`,
           `Selected visible voice alias: ${selectedVoiceMeta.alias}. Internal voice id: ${selectedVoiceMeta.id}. Voice vibe: ${selectedVoiceMeta.vibe}. Do not mention the internal voice id unless asked by the developer.`,
@@ -3480,6 +3927,18 @@ function BeatriceAgent({
         }}
       />
 
+      <input
+        ref={esignFileInputRef}
+        type="file"
+        accept="application/pdf,image/png,image/jpeg"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) handleEsignatureFile(file);
+          e.target.value = '';
+        }}
+      />
+
       <AnimatePresence>
         {isVideoEnabled && (
           <motion.div
@@ -3717,6 +4176,17 @@ function BeatriceAgent({
                   {isMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
                 </button>
 
+                <button
+                  onClick={() => {
+                    pendingEsignReasonRef.current = 'Manual e-signature upload';
+                    esignFileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-lime-300/20 bg-lime-300/10 px-4 py-3 text-[10px] font-bold uppercase tracking-widest text-lime-200 transition hover:bg-lime-300/15"
+                >
+                  <FileText className="h-4 w-4" />
+                  E-Sign
+                </button>
+
                 {!isActive ? (
                   <StartIconMicVisualizer
                     isActive={false}
@@ -3846,6 +4316,15 @@ function BeatriceAgent({
                           <video src={msg.previewUrl} controls className="mt-3 max-h-72 w-full rounded-xl border border-lime-300/20 bg-black" />
                         )}
 
+                        {msg.toolName === 'prepare_esignature_document' && msg.toolResult?.documentId && (
+                          <EsignatureCard
+                            document={msg.toolResult as PreparedSignatureDocument}
+                            onSubmit={(signatureDataUrl, signatureArea) =>
+                              submitEsignatureDocument(msg.toolResult.documentId, signatureDataUrl, signatureArea)
+                            }
+                          />
+                        )}
+
                         {msg.htmlPreviewData && msg.htmlPreviewFilename && (
                           <div className="mt-3 grid grid-cols-1 gap-2">
                             <a
@@ -3927,6 +4406,18 @@ function BeatriceAgent({
                       className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-zinc-400 transition hover:border-lime-300/30 hover:text-lime-200"
                     >
                       <Paperclip className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingEsignReasonRef.current = chatInput || 'Manual e-signature upload';
+                        esignFileInputRef.current?.click();
+                      }}
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-lime-300/20 bg-lime-300/10 text-lime-200 transition hover:bg-lime-300/15"
+                      aria-label="Upload e-signature document"
+                    >
+                      <FileText className="h-4 w-4" />
                     </button>
 
                     <input

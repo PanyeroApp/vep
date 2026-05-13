@@ -30,4 +30,6 @@ export const env = {
   formsApiBaseUrl: process.env.FORMS_API_BASE_URL || 'https://forms.googleapis.com',
   youtubeApiBaseUrl: process.env.YOUTUBE_API_BASE_URL || 'https://www.googleapis.com/youtube/v3',
   analyticsApiBaseUrl: process.env.ANALYTICS_API_BASE_URL || 'https://analyticsdata.googleapis.com',
+  yoloSignatureDetectorUrl: process.env.YOLO_SIGNATURE_DETECTOR_URL || '',
+  yoloSignatureDetectorModel: process.env.YOLO_SIGNATURE_DETECTOR_MODEL || 'yolo26-signature',
 };

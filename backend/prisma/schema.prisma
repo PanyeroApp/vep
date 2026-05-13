@@ -38,3 +38,26 @@ model GenerationRequest {
   @@index([firebaseUid, createdAt])
   @@index([type, createdAt])
 }
+
+enum SignatureDocumentStatus {
+  PREPARED
+  SIGNED
+  FAILED
+}
+
+model SignatureDocument {
+  id              String                  @id @default(cuid())
+  firebaseUid     String
+  email           String?
+  originalName    String
+  mimeType        String
+  originalData    String
+  signedData      String?
+  status          SignatureDocumentStatus @default(PREPARED)
+  detector        String
+  signatureArea   Json
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  @@index([firebaseUid, createdAt])
+}
