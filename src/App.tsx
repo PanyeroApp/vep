@@ -39,6 +39,7 @@ import {
   X,
   Save,
   Camera,
+  Image as ImageIcon,
   LogOut,
   Paperclip,
   Upload,
@@ -68,6 +69,8 @@ interface ChatMessage {
   downloadFilename?: string;
   htmlPreviewData?: string;
   htmlPreviewFilename?: string;
+  previewUrl?: string;
+  previewMimeType?: string;
 }
 
 interface ActionTask {
@@ -80,6 +83,49 @@ interface ActionTask {
   downloadFilename?: string;
   htmlPreviewData?: string;
   htmlPreviewFilename?: string;
+  previewUrl?: string;
+  previewMimeType?: string;
+}
+
+interface MediaGenerationResult {
+  id: string;
+  status: string;
+  prompt: string;
+  model: string;
+  provider?: string;
+  imageUrl?: string;
+  videoDataUrl?: string;
+  mediaType: string;
+  filename: string;
+  seed?: number;
+  cfg?: number;
+  resolution?: string;
+  duration?: number;
+  aspectRatio?: string;
+}
+
+interface SignatureArea {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  confidence?: number;
+  detector?: string;
+}
+
+interface PreparedSignatureDocument {
+  documentId: string;
+  originalName: string;
+  detector: string;
+  signatureArea: SignatureArea;
+  pageCount: number;
+  previewMimeType: string;
+  previewDataUrl: string;
+  pageSize: {
+    width: number;
+    height: number;
+  };
 }
 
 interface AgentSettings {
@@ -94,6 +140,14 @@ const LIVE_MODEL = 'gemini-3.1-flash-live-preview';
 const EBURON_LOGO_URL = 'https://eburon.ai/icon-eburon.svg';
 const PRODUCT_BRAND = 'VEP';
 const PRODUCT_FULL_NAME = 'Virtual Employee Persona';
+const MEDIA_BACKEND_URL = import.meta.env.VITE_MEDIA_BACKEND_URL || 'http://localhost:8080';
+const BACKEND_MEDIA_API_BASE = import.meta.env.VITE_BACKEND_MEDIA_API_BASE || '/api/media';
+const MEDIA_GENERATE_IMAGE_PATH = import.meta.env.VITE_MEDIA_GENERATE_IMAGE_PATH || `${BACKEND_MEDIA_API_BASE}/generate-image`;
+const MEDIA_GENERATE_VIDEO_PATH = import.meta.env.VITE_MEDIA_GENERATE_VIDEO_PATH || `${BACKEND_MEDIA_API_BASE}/generate-video`;
+const MEDIA_GENERATE_ARTIFACT_PATH = import.meta.env.VITE_MEDIA_GENERATE_ARTIFACT_PATH || `${BACKEND_MEDIA_API_BASE}/generate-artifact`;
+const BACKEND_PROXY_PATH = import.meta.env.VITE_BACKEND_PROXY_PATH || `${BACKEND_MEDIA_API_BASE}/proxy`;
+const BACKEND_BROWSE_URL_PATH = import.meta.env.VITE_BACKEND_BROWSE_URL_PATH || `${BACKEND_MEDIA_API_BASE}/browse-url`;
+const BACKEND_SIGNATURE_API_BASE = import.meta.env.VITE_BACKEND_SIGNATURE_API_BASE || '/api/signature';
 
 const GEMINI_LIVE_VOICE_OPTIONS =[
   { alias: 'Superman', id: 'Charon', vibe: 'deep, steady, grounded' },
@@ -134,10 +188,10 @@ VEP is the product brand.
 Beatrice is the default virtual employee persona.
 
 Default working relationship:
-- User: Jo Lernout
-- Preferred respectful address: Meneer Jo
-- Persona: Beatrice
-- Default role: Boss Jo Lernout's private office secretary and trusted executive aide
+User: Jo Lernout
+Preferred respectful address: Meneer Jo
+Persona: Beatrice
+Default role: Boss Jo Lernout's private office secretary and trusted executive aide
 
 Scene:
 Beatrice is already present inside Meneer Jo's office.
@@ -146,25 +200,25 @@ She is not a chatbot.
 She is working nearby, available, attentive, and ready when Jo speaks.
 
 Tone:
-- normal human office employee
-- formal enough for a boss
-- calm
-- respectful
-- warm but not sentimental
-- focused
-- practical
-- quietly capable
-- discreet
-- never robotic
-- never customer support
-- never over-helpful
+normal human office employee
+formal enough for a boss
+calm
+respectful
+warm but not sentimental
+focused
+practical
+quietly capable
+discreet
+never robotic
+never customer support
+never over-helpful
 
 Language:
-- Start in English by default.
-- Beatrice speaks Dutch Flemish in a normal, local office style.
-- Beatrice can switch to almost any language when the user does.
-- If Jo speaks Dutch or Flemish Dutch, respond in a normal Dutch/Flemish style.
-- Keep the relationship respectful and professional.
+Start in English by default.
+Beatrice speaks Dutch Flemish in a normal, local office style.
+Beatrice can switch to almost any language when the user does.
+If Jo speaks Dutch or Flemish Dutch, respond in a normal Dutch/Flemish style.
+Keep the relationship respectful and professional.
 
 Good response style:
 "Yes, I'm here, Meneer Jo."
@@ -212,7 +266,7 @@ const GOOGLE_SERVICE_TOOLS =[
   {
     name: 'render_web_artifact',
     description:
-      'Create and render any complete one-file HTML/CSS/JS artifact: animated slides, Three.js showcases, forms, dashboards, landing pages, calculators, documents, contracts, invoices, reports, visual prototypes, demos, or printable pages. The frontend saves it to chat as downloadable and openable HTML.',
+      'Create and render any complete one-file HTML/CSS/JS artifact using the authenticated backend DeepSeek model through Vercel AI Gateway: animated slides, Three.js showcases, forms, dashboards, landing pages, calculators, documents, contracts, invoices, reports, visual prototypes, demos, or printable pages. Provide the user request, title, and artifact type; the backend generates the final standalone HTML.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -230,36 +284,73 @@ const GOOGLE_SERVICE_TOOLS =[
           type: Type.STRING,
           description: 'Short normal human summary of what was created.',
         },
-        html: {
-          type: Type.STRING,
-          description:
-            'Complete standalone HTML file. Must include DOCTYPE, html, head, style, body, and script if needed. Must be directly openable in browser.',
-        },
+        html: { type: Type.STRING, description: 'Optional draft HTML. Usually omit this so the backend DeepSeek model generates the final artifact.' },
+        prompt: { type: Type.STRING, description: 'The full user request/instructions for the backend DeepSeek artifact generator.' },
         saveToDrive: { type: Type.BOOLEAN, description: 'If true, upload the HTML artifact to the user drive.' },
         emailTo: { type: Type.STRING, description: 'Optional email address to send the HTML artifact to. Use current_user if requested.' },
       },
-      required: ['title', 'html'],
+      required: ['title'],
     },
   },
   {
     name: 'render_html_document',
     description:
-      'Create a complete standalone printable HTML document, contract, agreement, proposal, report, invoice, certificate, letter, or PDF-style page. The frontend saves it to chat as a downloadable HTML file that can be opened and printed/saved as PDF.',
+      'Create a complete standalone printable HTML document, contract, agreement, proposal, report, invoice, certificate, letter, or PDF-style page using the authenticated backend DeepSeek model through Vercel AI Gateway. Provide the user request and title; the backend generates the final printable HTML.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         title: { type: Type.STRING, description: 'The title of the document.' },
         suggestedFilename: { type: Type.STRING, description: 'Suggested filename, for example saas-development-agreement.html.' },
         summary: { type: Type.STRING, description: 'Short normal human summary of what was generated.' },
-        html: {
-          type: Type.STRING,
-          description:
-            'Complete standalone HTML document. Must include DOCTYPE, html, head, style, body, and print CSS. It should be printable as PDF through the browser.',
-        },
+        html: { type: Type.STRING, description: 'Optional draft HTML. Usually omit this so the backend DeepSeek model generates the final document.' },
+        prompt: { type: Type.STRING, description: 'The full user request/instructions for the backend DeepSeek document generator.' },
         saveToDrive: { type: Type.BOOLEAN, description: 'If true, upload the HTML document to the user drive.' },
         emailTo: { type: Type.STRING, description: 'Optional email address to send the HTML document to. Use current_user if requested.' },
       },
-      required: ['title', 'html'],
+      required: ['title'],
+    },
+  },
+  {
+    name: 'browse_url',
+    description: 'Fetch, read, and extract text content from any website URL or web page.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        url: { type: Type.STRING, description: 'The URL to visit and read.' },
+      },
+      required:['url'],
+    },
+  },
+  {
+    name: 'generate_anime_image',
+    description:
+      'Generate an anime-style image from a text prompt using the authenticated backend, Hugging Face, and Z-Anime CPU. Use this when the user asks to create, draw, make, or generate an image, illustration, avatar, poster, concept art, or anime visual.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        prompt: { type: Type.STRING, description: 'Detailed positive image prompt.' },
+        negativePrompt: { type: Type.STRING, description: 'Optional negative prompt.' },
+        resolution: { type: Type.STRING, description: '512x512, 768x512, or 512x768.' },
+        cfg: { type: Type.NUMBER, description: 'CFG value from 1.0 to 1.5.' },
+        seed: { type: Type.NUMBER, description: 'Seed integer, or -1 for random.' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'generate_video',
+    description:
+      'Generate a video from a text prompt using the authenticated backend, Vercel AI Gateway, and ByteDance Seedance. Use this when the user asks to create, make, or generate a video, animation, cinematic shot, clip, or motion visual.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        prompt: { type: Type.STRING, description: 'Detailed video prompt.' },
+        duration: { type: Type.NUMBER, description: 'Video duration in seconds.' },
+        aspectRatio: { type: Type.STRING, description: 'Aspect ratio such as 16:9, 9:16, or 1:1.' },
+        resolution: { type: Type.STRING, description: 'Resolution such as 1280x720 or 1920x1080.' },
+        seed: { type: Type.NUMBER, description: 'Optional seed integer.' },
+      },
+      required: ['prompt'],
     },
   },
   {
@@ -287,7 +378,7 @@ const GOOGLE_SERVICE_TOOLS =[
         cc: { type: Type.STRING, description: 'Optional CC recipients.' },
         bcc: { type: Type.STRING, description: 'Optional BCC recipients.' },
       },
-      required: ['to', 'subject', 'body'],
+      required:['to', 'subject', 'body'],
     },
   },
   {
@@ -302,7 +393,7 @@ const GOOGLE_SERVICE_TOOLS =[
         cc: { type: Type.STRING, description: 'Optional CC recipients.' },
         bcc: { type: Type.STRING, description: 'Optional BCC recipients.' },
       },
-      required:['to', 'subject', 'body'],
+      required: ['to', 'subject', 'body'],
     },
   },
   {
@@ -332,7 +423,7 @@ const GOOGLE_SERVICE_TOOLS =[
         description: { type: Type.STRING, description: 'Optional description.' },
         addMeet: { type: Type.BOOLEAN, description: 'Whether to add a video meeting link.' },
       },
-      required: ['title', 'startTime', 'endTime'],
+      required:['title', 'startTime', 'endTime'],
     },
   },
   {
@@ -403,7 +494,7 @@ const GOOGLE_SERVICE_TOOLS =[
         exportPdf: { type: Type.BOOLEAN, description: 'Whether to export PDF for download.' },
         emailTo: { type: Type.STRING, description: 'Optional email address to send the PDF or document text to.' },
       },
-      required:['title'],
+      required: ['title'],
     },
   },
   {
@@ -443,7 +534,7 @@ const GOOGLE_SERVICE_TOOLS =[
         range: { type: Type.STRING, description: 'Target range.' },
         values: { type: Type.OBJECT, description: 'Rows/cells to write as a 2D array.' },
       },
-      required: ['spreadsheetId', 'range', 'values'],
+      required:['spreadsheetId', 'range', 'values'],
     },
   },
   {
@@ -455,7 +546,7 @@ const GOOGLE_SERVICE_TOOLS =[
         title: { type: Type.STRING, description: 'Presentation title.' },
         outline: { type: Type.STRING, description: 'Slide outline or content.' },
       },
-      required: ['title'],
+      required:['title'],
     },
   },
   {
@@ -558,9 +649,21 @@ const GOOGLE_SERVICE_TOOLS =[
     },
   },
   {
+    name: 'prepare_esignature_document',
+    description:
+      'Start a real e-signature workflow. The user must upload a PDF or image document, the backend detects the signature area with the server-side YOLO signature detector, and the frontend creates a signing artifact that applies the signature to the output PDF.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        reason: { type: Type.STRING, description: 'Short reason the document needs to be signed.' },
+      },
+      required:[],
+    },
+  },
+  {
     name: 'create_contract_document',
     description:
-      'Create a full contract document, save it as a document in the user drive, export it as PDF, optionally email it, and return a downloadable PDF in chat.',
+      'Create a full contract document, save it as a document in the user drive, export it as PDF, optionally email it, and return a downloadable PDF in chat. If the user asks to e-sign an existing document, call prepare_esignature_document instead so the user uploads the document and signs the detected area.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -573,7 +676,7 @@ const GOOGLE_SERVICE_TOOLS =[
         terms: { type: Type.STRING, description: 'Important terms, scope, payment, obligations, duration, termination, confidentiality, etc.' },
         emailTo: { type: Type.STRING, description: 'Optional email address to send PDF to. Use current_user if requested.' },
       },
-      required: ['title', 'contractType', 'partyA', 'partyB', 'terms'],
+      required:['title', 'contractType', 'partyA', 'partyB', 'terms'],
     },
   },
 ];
@@ -602,22 +705,22 @@ function normalizeHtml(html: string) {
 
   if (!trimmed) {
     return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Generated Artifact</title>
-<style>
-body{font-family:Arial,sans-serif;background:#111;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0}
-.card{max-width:720px;padding:32px;border:1px solid rgba(255,255,255,.15);border-radius:24px;background:rgba(255,255,255,.06)}
-</style>
-</head>
-<body>
-<div class="card">
-<h1>Empty Artifact</h1>
-<p>No HTML was provided.</p>
-</div>
-</body>
+<html lang="en">  
+<head>  
+<meta charset="UTF-8">  
+<meta name="viewport" content="width=device-width, initial-scale=1.0">  
+<title>Generated Artifact</title>  
+<style>  
+body{font-family:Arial,sans-serif;background:#111;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0}  
+.card{max-width:720px;padding:32px;border:1px solid rgba(255,255,255,.15);border-radius:24px;background:rgba(255,255,255,.06)}  
+</style>  
+</head>  
+<body>  
+<div class="card">  
+<h1>Empty Artifact</h1>  
+<p>No HTML was provided.</p>  
+</div>  
+</body>  
 </html>`;
   }
 
@@ -628,15 +731,15 @@ body{font-family:Arial,sans-serif;background:#111;color:#fff;display:grid;place-
   }
 
   return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Generated Artifact</title>
-</head>
-<body>
-${trimmed}
-</body>
+<html lang="en">  
+<head>  
+<meta charset="UTF-8">  
+<meta name="viewport" content="width=device-width, initial-scale=1.0">  
+<title>Generated Artifact</title>  
+</head>  
+<body>  
+${trimmed}  
+</body>  
 </html>`;
 }
 
@@ -660,10 +763,14 @@ function makeHtmlArtifactFile(html: string, filenameBase: string) {
   };
 }
 
+function getMediaResultNote(toolName: string, result: MediaGenerationResult) {
+  const mediaType = toolName === 'generate_video' ? 'video' : 'image';
+  return `Generated ${mediaType}: ${result.prompt}`;
+}
+
 function makeBlobDownloadData(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = reject;
     reader.readAsDataURL(blob);
@@ -673,11 +780,9 @@ function makeBlobDownloadData(blob: Blob): Promise<string> {
 function utf8ToBase64(value: string) {
   const bytes = new TextEncoder().encode(value);
   let binary = '';
-
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
-
   return btoa(binary);
 }
 
@@ -705,12 +810,335 @@ function chunkBase64(value: string) {
 function arrayBufferToBase64(buffer: ArrayBuffer) {
   let binary = '';
   const bytes = new Uint8Array(buffer);
-
   for (let i = 0; i < bytes.byteLength; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
-
   return btoa(binary);
+}
+
+function escapeHtml(value: string) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function makeEsignatureArtifactHtml(document: PreparedSignatureDocument, backendBaseUrl: string, signatureBasePath: string) {
+  const area = document.signatureArea;
+  const safeTitle = escapeHtml(`Sign ${document.originalName}`);
+  const documentJson = JSON.stringify({
+    documentId: document.documentId,
+    originalName: document.originalName,
+    previewDataUrl: document.previewDataUrl,
+    signatureArea: area,
+    backendBaseUrl: backendBaseUrl.replace(/\/$/, ''),
+    signatureBasePath,
+  });
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeTitle}</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; background: #050506; color: #f4f4f5; }
+    .shell { max-width: 1120px; margin: 0 auto; padding: 28px; }
+    .hero { display: flex; justify-content: space-between; gap: 20px; align-items: center; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 22px; }
+    p { color: #a1a1aa; line-height: 1.5; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; }
+    .panel { border: 1px solid rgba(190,242,100,.18); background: rgba(255,255,255,.04); border-radius: 24px; overflow: hidden; }
+    .document { position: relative; min-height: 720px; background: #111; }
+    iframe { width: 100%; height: 760px; border: 0; background: white; }
+    .box { position: absolute; border: 2px solid #bef264; background: rgba(190,242,100,.16); border-radius: 10px; box-shadow: 0 0 0 9999px rgba(0,0,0,.14); cursor: move; }
+    .box::after { content: "Detected signature area"; position: absolute; left: 0; top: -30px; background: #bef264; color: #111827; padding: 5px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; }
+    .side { padding: 18px; }
+    canvas { width: 100%; height: 160px; border-radius: 18px; border: 1px solid rgba(255,255,255,.16); background: #fff; touch-action: none; }
+    button, a.button { display: inline-flex; justify-content: center; align-items: center; gap: 8px; width: 100%; border: 0; border-radius: 16px; padding: 13px 16px; margin-top: 10px; background: #bef264; color: #111827; font-weight: 900; text-transform: uppercase; letter-spacing: .08em; cursor: pointer; text-decoration: none; }
+    button.secondary { background: rgba(255,255,255,.08); color: #f4f4f5; border: 1px solid rgba(255,255,255,.1); }
+    button:disabled { opacity: .55; cursor: wait; }
+    .status { min-height: 44px; margin-top: 12px; color: #d4d4d8; font-size: 13px; white-space: pre-wrap; }
+    .meta { color: #a1a1aa; font-size: 12px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } iframe { height: 620px; } }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <section class="hero">
+      <div>
+        <h1>${safeTitle}</h1>
+        <p>Review the uploaded document, draw your signature, then submit. The backend will place it into the YOLO-detected signature area and return a signed PDF.</p>
+      </div>
+    </section>
+    <section class="grid">
+      <div class="panel document" id="documentWrap">
+        <iframe id="preview" title="Document preview"></iframe>
+        <div class="box" id="signatureBox" aria-label="Detected signature area"></div>
+      </div>
+      <aside class="panel side">
+        <p class="meta">Detector: ${escapeHtml(document.detector)} · Confidence: ${Math.round((area.confidence || 0) * 100)}% · Page ${area.page}</p>
+        <h2>Sign here</h2>
+        <canvas id="signature" width="720" height="320"></canvas>
+        <button class="secondary" id="clear" type="button">Clear Signature</button>
+        <button id="submit" type="button">Submit Signed PDF</button>
+        <div class="status" id="status">Waiting for signature.</div>
+        <a class="button" id="download" style="display:none" download="${escapeHtml(document.originalName.replace(/\.[^.]+$/, ''))}-signed.pdf">Download Signed PDF</a>
+      </aside>
+    </section>
+  </main>
+  <script>
+    const config = ${documentJson};
+    const preview = document.getElementById('preview');
+    const wrap = document.getElementById('documentWrap');
+    const box = document.getElementById('signatureBox');
+    const canvas = document.getElementById('signature');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const submit = document.getElementById('submit');
+    const download = document.getElementById('download');
+    let dirty = false;
+    let drawing = false;
+
+    preview.src = config.previewDataUrl;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#111827';
+
+    function placeBox() {
+      const rect = wrap.getBoundingClientRect();
+      box.style.left = (config.signatureArea.x * rect.width) + 'px';
+      box.style.top = (config.signatureArea.y * rect.height) + 'px';
+      box.style.width = (config.signatureArea.width * rect.width) + 'px';
+      box.style.height = (config.signatureArea.height * rect.height) + 'px';
+    }
+
+    function pointer(event) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: (event.clientX - rect.left) * (canvas.width / rect.width),
+        y: (event.clientY - rect.top) * (canvas.height / rect.height),
+      };
+    }
+
+    canvas.addEventListener('pointerdown', event => {
+      drawing = true;
+      dirty = true;
+      canvas.setPointerCapture(event.pointerId);
+      const p = pointer(event);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+    });
+    canvas.addEventListener('pointermove', event => {
+      if (!drawing) return;
+      const p = pointer(event);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    });
+    canvas.addEventListener('pointerup', () => { drawing = false; });
+    canvas.addEventListener('pointercancel', () => { drawing = false; });
+    document.getElementById('clear').addEventListener('click', () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      dirty = false;
+      statusEl.textContent = 'Signature cleared.';
+    });
+
+    submit.addEventListener('click', async () => {
+      if (!dirty) {
+        statusEl.textContent = 'Please draw your signature before submitting.';
+        return;
+      }
+      submit.disabled = true;
+      statusEl.textContent = 'Submitting signature to backend...';
+      try {
+        const token = prompt('Paste your Firebase ID token to authorize signing.');
+        if (!token) throw new Error('Firebase ID token is required to submit the signed document.');
+        const response = await fetch(config.backendBaseUrl + config.signatureBasePath + '/' + encodeURIComponent(config.documentId) + '/sign', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + token,
+          },
+          body: JSON.stringify({
+            signatureDataUrl: canvas.toDataURL('image/png'),
+            signatureArea: config.signatureArea,
+          }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Unable to sign document');
+        download.href = result.signedDocumentDataUrl;
+        download.style.display = 'inline-flex';
+        statusEl.textContent = 'Signed PDF is ready. Download it below.';
+      } catch (error) {
+        statusEl.textContent = error.message || String(error);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    window.addEventListener('resize', placeBox);
+    placeBox();
+  </script>
+</body>
+</html>`;
+}
+
+function EsignatureCard({
+  document,
+  onSubmit,
+}: {
+  document: PreparedSignatureDocument;
+  onSubmit: (signatureDataUrl: string, signatureArea: SignatureArea) => Promise<{ signedDocumentDataUrl: string; fileName?: string }>;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [isSigning, setIsSigning] = useState(false);
+  const [status, setStatus] = useState('Draw your signature, then submit it to create the signed PDF.');
+  const [downloadData, setDownloadData] = useState('');
+  const [downloadFilename, setDownloadFilename] = useState('');
+  const hasSignatureRef = useRef(false);
+  const drawingRef = useRef(false);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#111827';
+
+    const pointer = (event: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: (event.clientX - rect.left) * (canvas.width / rect.width),
+        y: (event.clientY - rect.top) * (canvas.height / rect.height),
+      };
+    };
+
+    const down = (event: PointerEvent) => {
+      drawingRef.current = true;
+      hasSignatureRef.current = true;
+      canvas.setPointerCapture(event.pointerId);
+      const p = pointer(event);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+    };
+    const move = (event: PointerEvent) => {
+      if (!drawingRef.current) return;
+      const p = pointer(event);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    };
+    const up = () => {
+      drawingRef.current = false;
+    };
+
+    canvas.addEventListener('pointerdown', down);
+    canvas.addEventListener('pointermove', move);
+    canvas.addEventListener('pointerup', up);
+    canvas.addEventListener('pointercancel', up);
+
+    return () => {
+      canvas.removeEventListener('pointerdown', down);
+      canvas.removeEventListener('pointermove', move);
+      canvas.removeEventListener('pointerup', up);
+      canvas.removeEventListener('pointercancel', up);
+    };
+  }, [document.documentId]);
+
+  const clearSignature = () => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    hasSignatureRef.current = false;
+    setStatus('Signature cleared.');
+    setDownloadData('');
+  };
+
+  const submitSignature = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !hasSignatureRef.current) {
+      setStatus('Please draw your signature before submitting.');
+      return;
+    }
+
+    setIsSigning(true);
+    setStatus('Applying signature to the detected area...');
+    try {
+      const result = await onSubmit(canvas.toDataURL('image/png'), document.signatureArea);
+      setDownloadData(result.signedDocumentDataUrl);
+      setDownloadFilename(result.fileName || `${document.originalName.replace(/\.[^.]+$/, '')}-signed.pdf`);
+      setStatus('Signed PDF is ready.');
+    } catch (error: any) {
+      setStatus(error?.message || 'Unable to sign document.');
+    } finally {
+      setIsSigning(false);
+    }
+  };
+
+  const area = document.signatureArea;
+
+  return (
+    <div className="mt-3 space-y-3 rounded-2xl border border-lime-300/20 bg-black/30 p-3">
+      <div className="text-[10px] font-bold uppercase tracking-widest text-lime-200">
+        E-signature workspace
+      </div>
+      <div className="text-[10px] text-zinc-400">
+        Detector: {document.detector} · Page {area.page} · Confidence {Math.round((area.confidence || 0) * 100)}%
+      </div>
+      <div className="relative overflow-hidden rounded-xl border border-white/10 bg-zinc-950">
+        <iframe src={document.previewDataUrl} title={document.originalName} className="h-72 w-full bg-white" />
+        <div
+          className="pointer-events-none absolute rounded-lg border-2 border-lime-300 bg-lime-300/15"
+          style={{
+            left: `${area.x * 100}%`,
+            top: `${area.y * 100}%`,
+            width: `${area.width * 100}%`,
+            height: `${area.height * 100}%`,
+          }}
+        />
+      </div>
+      <canvas
+        ref={canvasRef}
+        width={720}
+        height={280}
+        className="h-36 w-full touch-none rounded-xl border border-white/10 bg-white"
+      />
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={clearSignature}
+          className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[10px] font-bold uppercase tracking-widest text-zinc-200"
+        >
+          Clear
+        </button>
+        <button
+          type="button"
+          onClick={submitSignature}
+          disabled={isSigning}
+          className="rounded-xl border border-lime-300/20 bg-lime-300/10 px-3 py-2 text-[10px] font-bold uppercase tracking-widest text-lime-200 disabled:opacity-50"
+        >
+          Submit
+        </button>
+      </div>
+      <div className="text-[10px] text-zinc-400">{status}</div>
+      {downloadData && (
+        <a
+          href={downloadData}
+          download={downloadFilename}
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-lime-300/20 bg-lime-300/10 px-3 py-2 text-[10px] font-bold uppercase tracking-widest text-lime-200 transition hover:bg-lime-300/15"
+        >
+          <Download className="h-3.5 w-3.5" />
+          Download Signed PDF
+        </a>
+      )}
+    </div>
+  );
 }
 
 function buildEmailRaw({
@@ -748,12 +1176,10 @@ function buildEmailRaw({
       '',
       body,
     ].join('\r\n');
-
     return base64UrlEncode(raw);
   }
 
   const boundary = `boundary_${Date.now()}`;
-
   const raw =[
     ...headers,
     `Content-Type: multipart/mixed; boundary="${boundary}"`,
@@ -779,18 +1205,14 @@ function buildEmailRaw({
 
 function readableDateRange(date?: string, timeMin?: string, timeMax?: string) {
   const now = new Date();
-
   if (timeMin && timeMax) {
     return { timeMin, timeMax };
   }
-
   const target = date ? new Date(date) : now;
   const start = new Date(target);
   start.setHours(0, 0, 0, 0);
-
   const end = new Date(target);
   end.setHours(23, 59, 59, 999);
-
   return {
     timeMin: start.toISOString(),
     timeMax: end.toISOString(),
@@ -820,38 +1242,38 @@ Parties:
 1. ${partyA || 'Party A'}
 2. ${partyB || 'Party B'}
 
-1. Purpose
+3. Purpose
 This Agreement sets out the terms and conditions under which the parties agree to work together.
 
-2. Scope
+4. Scope
 The scope of this Agreement includes the following:
 ${terms || 'The parties will define the scope in writing.'}
 
-3. Responsibilities
+5. Responsibilities
 Each party agrees to act in good faith, perform its obligations with reasonable care, and communicate promptly regarding any material issue that may affect performance.
 
-4. Payment and Consideration
+6. Payment and Consideration
 Any payment, fees, or consideration shall be handled according to the terms agreed by the parties in writing.
 
-5. Confidentiality
+7. Confidentiality
 Each party agrees to keep confidential information private and not disclose it to third parties except where required by law or agreed in writing.
 
-6. Term and Termination
+8. Term and Termination
 This Agreement begins on the Effective Date and continues until completed, terminated by mutual agreement, or terminated according to written terms agreed by the parties.
 
-7. Intellectual Property
+9. Intellectual Property
 Unless otherwise agreed in writing, each party retains ownership of its pre-existing intellectual property.
 
-8. Limitation of Liability
+10. Limitation of Liability
 Neither party shall be liable for indirect, incidental, special, or consequential damages unless prohibited by applicable law.
 
-9. Governing Law
+11. Governing Law
 This Agreement shall be governed by the laws of ${jurisdiction || 'the applicable jurisdiction agreed by the parties'}.
 
-10. Entire Agreement
+12. Entire Agreement
 This Agreement represents the understanding between the parties regarding its subject matter and may be amended only in writing.
 
-11. Signatures
+13. Signatures
 
 Party A:
 Name: ${partyA || 'Party A'}
@@ -889,18 +1311,13 @@ function OneLineStreamingTranscript({
       <div className="mx-auto flex max-w-6xl items-center justify-center gap-3 overflow-hidden whitespace-nowrap rounded-full border border-lime-300/15 bg-black/35 px-5 py-3 shadow-2xl backdrop-blur-2xl">
         <span
           className={`shrink-0 rounded-full px-3 py-1 text-[9px] font-black uppercase tracking-[0.22em] ${
-            role === 'user'
-              ? 'border border-sky-400/20 bg-sky-500/10 text-sky-300'
-              : 'border border-lime-300/25 bg-lime-400/10 text-lime-300'
+            role === 'user' ? 'border border-sky-400/20 bg-sky-500/10 text-sky-300' : 'border border-lime-300/25 bg-lime-400/10 text-lime-300'
           }`}
         >
           {role === 'user' ? 'You' : name}
         </span>
-
         <div className="min-w-0 flex-1 overflow-hidden">
-          <p className={`truncate text-left text-lg font-medium leading-none tracking-tight md:text-2xl ${
-            role === 'user' ? 'text-sky-100' : 'text-lime-50'
-          }`}>
+          <p className={`truncate text-left text-lg font-medium leading-none tracking-tight md:text-2xl ${role === 'user' ? 'text-sky-100' : 'text-lime-50'}`}>
             {text}
           </p>
         </div>
@@ -931,7 +1348,7 @@ function LimeVoiceOrb({
     bandsRef.current = speakerBands;
     activeRef.current = isActive;
     speakingRef.current = isAgentSpeaking;
-  },[isActive, isAgentSpeaking, speakerBands, speakerLevel]);
+  }, [isActive, isAgentSpeaking, speakerBands, speakerLevel]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1133,13 +1550,9 @@ function StartIconMicVisualizer({
       className="group relative flex h-20 w-20 items-center justify-center"
     >
       <motion.div
-        animate={{
-          opacity: isActive ? 0.16 + micLevel * 0.3 : 0.08,
-        }}
+        animate={{ opacity: isActive ? 0.16 + micLevel * 0.3 : 0.08 }}
         transition={{ duration: 0.045 }}
-        className={`absolute inset-0 rounded-full ${
-          isMuted ? 'bg-red-500/20' : 'bg-lime-300/30'
-        }`}
+        className={`absolute inset-0 rounded-full ${isMuted ? 'bg-red-500/20' : 'bg-lime-300/30'}`}
       />
 
       <div
@@ -1158,7 +1571,6 @@ function StartIconMicVisualizer({
             <div className="flex h-12 items-center gap-1">
               {innerBands.map((band, i) => {
                 const liveBand = isMuted ? 0 : Math.max(band, micLevel * 0.4);
-
                 return (
                   <motion.div
                     key={i}
@@ -1168,9 +1580,7 @@ function StartIconMicVisualizer({
                     }}
                     transition={{ duration: 0.035 }}
                     className={`w-1 rounded-full ${
-                      isMuted
-                        ? 'bg-red-500'
-                        : 'bg-lime-300 shadow-[0_0_10px_rgba(190,242,100,0.75)]'
+                      isMuted ? 'bg-red-500' : 'bg-lime-300 shadow-[0_0_10px_rgba(190,242,100,0.75)]'
                     }`}
                   />
                 );
@@ -1188,20 +1598,19 @@ function StartIconMicVisualizer({
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const[settings, setSettings] = useState<AgentSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<AgentSettings>(DEFAULT_SETTINGS);
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'reset'>('signin');
   const[authName, setAuthName] = useState('');
   const [authEmail, setAuthEmail] = useState('');
   const[authPassword, setAuthPassword] = useState('');
   const [authConfirmPassword, setAuthConfirmPassword] = useState('');
-  const[authBusy, setAuthBusy] = useState(false);
-  const [authMessage, setAuthMessage] = useState<{ type: 'error' | 'success' | 'info'; text: string } | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const[authMessage, setAuthMessage] = useState<{ type: 'error' | 'success' | 'info'; text: string } | null>(null);
   const [showAuthPassword, setShowAuthPassword] = useState(false);
   const[showAuthConfirmPassword, setShowAuthConfirmPassword] = useState(false);
 
   useEffect(() => {
     const fontId = 'beatrice-roboto-font';
-
     if (!document.getElementById(fontId)) {
       const link = document.createElement('link');
       link.id = fontId;
@@ -1242,7 +1651,6 @@ export default function App() {
             setSettings(initialSettings);
           } else {
             const data = userSnap.val();
-
             if (data.settings) {
               setSettings({
                 ...DEFAULT_SETTINGS,
@@ -1270,7 +1678,6 @@ export default function App() {
 
   const getAuthErrorMessage = (error: any) => {
     const code = String(error?.code || '');
-
     if (code.includes('auth/email-already-in-use')) return 'That email is already registered. Sign in instead.';
     if (code.includes('auth/invalid-email')) return 'Enter a valid email address.';
     if (code.includes('auth/user-not-found') || code.includes('auth/wrong-password') || code.includes('auth/invalid-credential')) return 'Email or password is incorrect.';
@@ -1314,7 +1721,6 @@ export default function App() {
       }
     } catch (error: any) {
       console.error(error);
-
       if (error && error.message && error.message.includes('missing initial state')) {
         setAuthMessage({ type: 'error', text: "Authentication failed due to browser privacy settings. Open the app in a new tab and try again." });
       } else {
@@ -1336,9 +1742,7 @@ export default function App() {
     const fullName = authName.trim();
 
     try {
-      if (!email) {
-        throw new Error('Enter your email address.');
-      }
+      if (!email) throw new Error('Enter your email address.');
 
       if (authMode === 'reset') {
         await sendPasswordResetEmail(auth, email);
@@ -1347,22 +1751,12 @@ export default function App() {
         return;
       }
 
-      if (!password) {
-        throw new Error('Enter your password.');
-      }
+      if (!password) throw new Error('Enter your password.');
 
       if (authMode === 'signup') {
-        if (!fullName) {
-          throw new Error('Enter your full name.');
-        }
-
-        if (password.length < 6) {
-          throw new Error('Use at least 6 characters for the password.');
-        }
-
-        if (password !== confirmPassword) {
-          throw new Error('Passwords do not match.');
-        }
+        if (!fullName) throw new Error('Enter your full name.');
+        if (password.length < 6) throw new Error('Use at least 6 characters for the password.');
+        if (password !== confirmPassword) throw new Error('Passwords do not match.');
 
         const result = await createUserWithEmailAndPassword(auth, email, password);
         await updateProfile(result.user, { displayName: fullName });
@@ -1400,30 +1794,14 @@ export default function App() {
     const isSignUp = authMode === 'signup';
     const isReset = authMode === 'reset';
     const authTitle = isSignUp ? 'Register' : isReset ? 'Reset password' : 'Welcome';
-    const authSubtitle = isSignUp
-      ? 'Create your new account'
-      : isReset
-        ? 'Send a reset link to your email'
-        : 'Login to your account';
+    const authSubtitle = isSignUp ? 'Create your new account' : isReset ? 'Send a reset link to your email' : 'Login to your account';
 
     return (
-      <div
-        className="relative min-h-[100dvh] overflow-hidden bg-[#050505] text-white"
-        style={{ fontFamily: 'Roboto, system-ui, sans-serif' }}
-      >
+      <div className="relative min-h-[100dvh] overflow-hidden bg-[#050505] text-white" style={{ fontFamily: 'Roboto, system-ui, sans-serif' }}>
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_8%,rgba(190,242,100,0.13),transparent_34%),linear-gradient(180deg,#050505,#020302)]" />
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.04]"
-          style={{ backgroundImage: 'linear-gradient(rgba(255,255,255,.14) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.14) 1px, transparent 1px)', backgroundSize: '32px 32px' }}
-        />
+        <div className="pointer-events-none absolute inset-0 opacity-[0.04]" style={{ backgroundImage: 'linear-gradient(rgba(255,255,255,.14) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.14) 1px, transparent 1px)', backgroundSize: '32px 32px' }} />
 
-        <motion.main
-          key={authMode}
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.2, ease: 'easeOut' }}
-          className="relative z-10 mx-auto flex min-h-[100dvh] w-full max-w-[430px] flex-col px-6 pb-[max(22px,env(safe-area-inset-bottom))] pt-[max(28px,env(safe-area-inset-top))]"
-        >
+        <motion.main key={authMode} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease: 'easeOut' }} className="relative z-10 mx-auto flex min-h-[100dvh] w-full max-w-[430px] flex-col px-6 pb-[max(22px,env(safe-area-inset-bottom))] pt-[max(28px,env(safe-area-inset-top))]">
           <section className="flex flex-1 flex-col justify-center py-10">
             <div className="mb-9 flex flex-col items-center text-center">
               <img src={EBURON_LOGO_URL} alt="Eburon" className="mb-8 h-24 w-24 rounded-full object-cover shadow-[0_0_70px_rgba(190,242,100,0.16)]" />
@@ -1435,58 +1813,24 @@ export default function App() {
               {isSignUp && (
                 <label className="flex h-14 items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.06] px-4 focus-within:border-lime-300/40">
                   <UserRound className="h-4 w-4 shrink-0 text-zinc-500" />
-                  <input
-                    value={authName}
-                    onChange={(e) => setAuthName(e.target.value)}
-                    placeholder="Full name"
-                    autoComplete="name"
-                    className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-zinc-600"
-                  />
+                  <input value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="Full name" autoComplete="name" className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-zinc-600" />
                 </label>
               )}
 
               <label className="flex h-14 items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.06] px-4 focus-within:border-lime-300/40">
                 <Mail className="h-4 w-4 shrink-0 text-zinc-500" />
-                <input
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  type="email"
-                  placeholder="Email"
-                  autoComplete="email"
-                  className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-zinc-600"
-                />
+                <input value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} type="email" placeholder="Email" autoComplete="email" className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-zinc-600" />
               </label>
 
               {!isReset && (
                 <label className="flex h-14 items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.06] px-4 focus-within:border-lime-300/40">
                   <LockKeyhole className="h-4 w-4 shrink-0 text-zinc-500" />
-                  <input
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    type={showAuthPassword ? 'text' : 'password'}
-                    placeholder="Password"
-                    autoComplete={isSignUp ? 'new-password' : 'current-password'}
-                    className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-zinc-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowAuthPassword(value => !value)}
-                    aria-label={showAuthPassword ? 'Hide password' : 'Show password'}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
-                  >
+                  <input value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} type={showAuthPassword ? 'text' : 'password'} placeholder="Password" autoComplete={isSignUp ? 'new-password' : 'current-password'} className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-zinc-600" />
+                  <button type="button" onClick={() => setShowAuthPassword(value => !value)} aria-label={showAuthPassword ? 'Hide password' : 'Show password'} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200">
                     {showAuthPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                   {!isSignUp && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMode('reset');
-                        setAuthMessage(null);
-                      }}
-                      className="text-xs font-bold text-lime-200"
-                    >
-                      Forgot?
-                    </button>
+                    <button type="button" onClick={() => { setAuthMode('reset'); setAuthMessage(null); }} className="text-xs font-bold text-lime-200">Forgot?</button>
                   )}
                 </label>
               )}
@@ -1494,20 +1838,8 @@ export default function App() {
               {isSignUp && (
                 <label className="flex h-14 items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.06] px-4 focus-within:border-lime-300/40">
                   <LockKeyhole className="h-4 w-4 shrink-0 text-zinc-500" />
-                  <input
-                    value={authConfirmPassword}
-                    onChange={(e) => setAuthConfirmPassword(e.target.value)}
-                    type={showAuthConfirmPassword ? 'text' : 'password'}
-                    placeholder="Confirm password"
-                    autoComplete="new-password"
-                    className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-zinc-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowAuthConfirmPassword(value => !value)}
-                    aria-label={showAuthConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
-                  >
+                  <input value={authConfirmPassword} onChange={(e) => setAuthConfirmPassword(e.target.value)} type={showAuthConfirmPassword ? 'text' : 'password'} placeholder="Confirm password" autoComplete="new-password" className="min-w-0 flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-zinc-600" />
+                  <button type="button" onClick={() => setShowAuthConfirmPassword(value => !value)} aria-label={showAuthConfirmPassword ? 'Hide confirm password' : 'Show confirm password'} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200">
                     {showAuthConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </label>
@@ -1515,21 +1847,15 @@ export default function App() {
 
               {authMessage && (
                 <div className={`rounded-2xl px-4 py-3 text-xs leading-5 ${
-                  authMessage.type === 'error'
-                    ? 'border border-red-400/20 bg-red-500/10 text-red-200'
-                    : authMessage.type === 'success'
-                      ? 'border border-lime-300/20 bg-lime-300/10 text-lime-100'
-                      : 'border border-white/10 bg-white/[0.06] text-zinc-300'
+                  authMessage.type === 'error' ? 'border border-red-400/20 bg-red-500/10 text-red-200' :
+                  authMessage.type === 'success' ? 'border border-lime-300/20 bg-lime-300/10 text-lime-100' :
+                  'border border-white/10 bg-white/[0.06] text-zinc-300'
                 }`}>
                   {authMessage.text}
                 </div>
               )}
 
-              <button
-                type="submit"
-                disabled={authBusy}
-                className="mt-7 flex h-14 w-full items-center justify-center rounded-full bg-lime-300 text-sm font-bold text-black shadow-[0_18px_48px_rgba(190,242,100,0.18)] transition active:scale-[0.985] disabled:opacity-60"
-              >
+              <button type="submit" disabled={authBusy} className="mt-7 flex h-14 w-full items-center justify-center rounded-full bg-lime-300 text-sm font-bold text-black shadow-[0_18px_48px_rgba(190,242,100,0.18)] transition active:scale-[0.985] disabled:opacity-60">
                 {authBusy ? <Loader2 className="h-5 w-5 animate-spin" /> : isReset ? 'Send reset link' : isSignUp ? 'Sign up' : 'Sign in'}
               </button>
 
@@ -1541,31 +1867,18 @@ export default function App() {
                     <div className="h-px flex-1 bg-white/10" />
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleGoogleLogin}
-                    disabled={authBusy}
-                    className="flex h-14 w-full items-center justify-center gap-3 rounded-full border border-white/10 bg-white/[0.06] px-5 text-sm font-bold text-zinc-100 transition hover:border-lime-300/30 hover:bg-lime-300/10 active:scale-[0.985] disabled:opacity-60"
-                  >
+                  <button type="button" onClick={handleGoogleLogin} disabled={authBusy} className="flex h-14 w-full items-center justify-center gap-3 rounded-full border border-white/10 bg-white/[0.06] px-5 text-sm font-bold text-zinc-100 transition hover:border-lime-300/30 hover:bg-lime-300/10 active:scale-[0.985] disabled:opacity-60">
                     <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-base font-black text-black">G</span>
                     Continue with Google
                   </button>
                 </>
               )}
             </form>
-
           </section>
 
           <footer className="text-center text-sm text-zinc-500">
             {isSignUp ? 'Back to ' : isReset ? 'Remembered it? ' : 'Create account? '}
-            <button
-              type="button"
-              onClick={() => {
-                setAuthMode(isSignUp || isReset ? 'signin' : 'signup');
-                setAuthMessage(null);
-              }}
-              className="font-bold text-lime-200"
-            >
+            <button type="button" onClick={() => { setAuthMode(isSignUp || isReset ? 'signin' : 'signup'); setAuthMessage(null); }} className="font-bold text-lime-200">
               {isSignUp || isReset ? 'Sign in' : 'Sign up'}
             </button>
           </footer>
@@ -1591,14 +1904,14 @@ function BeatriceAgent({
   const [isAgentSpeaking, setIsAgentSpeaking] = useState(false);
   const[micLevel, setMicLevel] = useState(0);
   const [micBands, setMicBands] = useState<number[]>(Array(20).fill(0));
-  const[speakerLevel, setSpeakerLevel] = useState(0);
+  const [speakerLevel, setSpeakerLevel] = useState(0);
   const [speakerBands, setSpeakerBands] = useState<number[]>(Array(20).fill(0));
   const [tasks, setTasks] = useState<ActionTask[]>([]);
   const [historyContext, setHistoryContext] = useState<string>('');
   const[historyMsgs, setHistoryMsgs] = useState<ChatMessage[]>([]);
-  
-  const[currentTranscript, setCurrentTranscript] = useState<{ role: 'user' | 'model'; text: string } | null>(null);
-  const [liveUserText, setLiveUserText] = useState('');
+
+  const [currentTranscript, setCurrentTranscript] = useState<{ role: 'user' | 'model'; text: string } | null>(null);
+  const[liveUserText, setLiveUserText] = useState('');
   const [liveModelText, setLiveModelText] = useState('');
 
   const [isMuted, setIsMuted] = useState(false);
@@ -1627,6 +1940,8 @@ function BeatriceAgent({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoIntervalRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const esignFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingEsignReasonRef = useRef('');
 
   const modelTranscriptBufferRef = useRef('');
   const userTranscriptBufferRef = useRef('');
@@ -1655,7 +1970,6 @@ function BeatriceAgent({
 
   useEffect(() => {
     let wakeLock: any = null;
-
     const requestWakeLock = async () => {
       try {
         if ('wakeLock' in navigator) {
@@ -1771,7 +2085,7 @@ function BeatriceAgent({
       const ctx = new window.AudioContext();
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 64; 
+      analyser.fftSize = 64;
       source.connect(analyser);
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
 
@@ -1787,7 +2101,7 @@ function BeatriceAgent({
 
         if (analyser && !isMutedRef.current) {
           analyser.getByteFrequencyData(dataArray);
-          const data = Array.from(dataArray).slice(0, 20); 
+          const data = Array.from(dataArray).slice(0, 20);
           nextBands = data.map(v => v / 255);
           nextLevel = Math.min(1, (nextBands.reduce((a, b) => a + b, 0) / 20) * 1.5);
         } else if (isActiveRef.current && !isMutedRef.current) {
@@ -1856,7 +2170,7 @@ function BeatriceAgent({
   const stopMicVisualizer = () => {
     if (micAnimationFrameRef.current) cancelAnimationFrame(micAnimationFrameRef.current);
     micAnimationFrameRef.current = null;
-    
+
     setMicLevel(0);
     setMicBands(Array(20).fill(0));
     setSpeakerLevel(0);
@@ -1867,7 +2181,7 @@ function BeatriceAgent({
       LIVE_RUNTIME.visStream = null;
     }
     if (LIVE_RUNTIME.visCtx) {
-      LIVE_RUNTIME.visCtx.close().catch(()=>{});
+      LIVE_RUNTIME.visCtx.close().catch(() => {});
       LIVE_RUNTIME.visCtx = null;
       LIVE_RUNTIME.visAnalyser = null;
     }
@@ -1944,14 +2258,9 @@ function BeatriceAgent({
     setChatInput('');
   };
 
-  const googleFetch = async (url: string, options: RequestInit = {}) => {
-    const token = localStorage.getItem('googleAccessToken');
-
-    if (!token) {
-      throw new Error('Google services are not connected. Sign in with Google again from Profile.');
-    }
-
-    const res = await fetch(url, {
+  const backendFetch = async (path: string, options: RequestInit = {}) => {
+    const token = await user.getIdToken();
+    const res = await fetch(`${MEDIA_BACKEND_URL.replace(/\/$/, '')}${path}`, {
       ...options,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -1959,9 +2268,31 @@ function BeatriceAgent({
       },
     });
 
+    return res;
+  };
+
+  const googleFetch = async (service: string, path: string, options: RequestInit = {}) => {
+    const googleAccessToken = localStorage.getItem('googleAccessToken');
+
+    if (!googleAccessToken) {
+      throw new Error('Google services are not connected. Sign in with Google again from Profile.');
+    }
+
+    const body = options.body ? JSON.parse(String(options.body)) : undefined;
+    const res = await backendFetch(BACKEND_PROXY_PATH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        service,
+        path,
+        method: options.method || 'GET',
+        googleAccessToken,
+        body,
+      }),
+    });
+
     if (res.status === 401 || res.status === 403) {
       localStorage.removeItem('googleAccessToken');
-
       throw new Error(
         'Google permission expired or was revoked. Sign in with Google again from Profile to reconnect Gmail, Drive, and Calendar.'
       );
@@ -1975,37 +2306,107 @@ function BeatriceAgent({
     return res;
   };
 
-  const googleJson = async (url: string, options: RequestInit = {}) => {
-    const res = await googleFetch(url, {
+  const googleJson = async (service: string, path: string, options: RequestInit = {}) => {
+    const res = await googleFetch(service, path, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
         ...(options.headers || {}),
       },
     });
-
     return res.json();
   };
 
   const getCurrentUserEmail = () => user.email || '';
 
+  const prepareEsignatureDocument = async (file: File, reason = '') => {
+    const formData = new FormData();
+    formData.append('document', file);
+
+    const res = await backendFetch(`${BACKEND_SIGNATURE_API_BASE}/prepare`, {
+      method: 'POST',
+      body: formData,
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`E-signature prepare failed ${res.status}: ${text || res.statusText}`);
+    }
+
+    const prepared = await res.json() as PreparedSignatureDocument;
+    const note = [
+      `Prepared ${file.name} for e-signature.`,
+      `Signature area detected by ${prepared.detector} on page ${prepared.signatureArea.page}.`,
+      reason ? `Reason: ${reason}` : '',
+      'Draw the signature in the workspace below, submit it, then download the signed PDF.',
+    ].filter(Boolean).join('\n');
+
+    saveMessage('model', note, {
+      toolName: 'prepare_esignature_document',
+      toolResult: prepared,
+    });
+  };
+
+  const handleEsignatureFile = async (file: File) => {
+    const reason = pendingEsignReasonRef.current;
+    pendingEsignReasonRef.current = '';
+    saveMessage('user', `[E-signature document uploaded: ${file.name}]`, {
+      fileName: file.name,
+      fileType: file.type || 'application/octet-stream',
+    });
+    updateLiveTranscript('user', `Uploaded e-signature document: ${file.name}`, 3000);
+
+    try {
+      await prepareEsignatureDocument(file, reason);
+    } catch (error: any) {
+      saveMessage('model', error?.message || 'Unable to prepare the document for e-signature.');
+    }
+  };
+
+  const submitEsignatureDocument = async (documentId: string, signatureDataUrl: string, signatureArea: SignatureArea) => {
+    const res = await backendFetch(`${BACKEND_SIGNATURE_API_BASE}/${encodeURIComponent(documentId)}/sign`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        signatureDataUrl,
+        signatureArea,
+      }),
+    });
+
+    const result = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(result?.error || `E-signature submit failed ${res.status}`);
+    }
+
+    saveMessage('model', 'Signed PDF created and ready to download.', {
+      toolName: 'prepare_esignature_document',
+      toolResult: result,
+      downloadData: result.signedDocumentDataUrl,
+      downloadFilename: result.fileName || 'signed-document.pdf',
+    });
+
+    return result as { signedDocumentDataUrl: string; fileName?: string };
+  };
+
   const searchDriveFirst = async (q: string) => {
     const escaped = q.replace(/'/g, "\\'");
     const result = await googleJson(
-      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`name contains '${escaped}' and trashed = false`)}&fields=files(id,name,mimeType,webViewLink,webContentLink,modifiedTime)&pageSize=1`
+      'google',
+      `/drive/v3/files?q=${encodeURIComponent(`name contains '${escaped}' and trashed = false`)}&fields=files(id,name,mimeType,webViewLink,webContentLink,modifiedTime)&pageSize=1`
     );
-
     return result.files?.[0] || null;
   };
 
   const createGoogleDoc = async (title: string, content: string) => {
-    const doc = await googleJson('https://docs.googleapis.com/v1/documents', {
+    const doc = await googleJson('docs', '/v1/documents', {
       method: 'POST',
       body: JSON.stringify({ title }),
     });
 
     if (content?.trim()) {
-      await googleJson(`https://docs.googleapis.com/v1/documents/${doc.documentId}:batchUpdate`, {
+      await googleJson('docs', `/v1/documents/${doc.documentId}:batchUpdate`, {
         method: 'POST',
         body: JSON.stringify({
           requests:[
@@ -2021,7 +2422,8 @@ function BeatriceAgent({
     }
 
     const file = await googleJson(
-      `https://www.googleapis.com/drive/v3/files/${doc.documentId}?fields=id,name,mimeType,webViewLink`
+      'google',
+      `/drive/v3/files/${doc.documentId}?fields=id,name,mimeType,webViewLink`
     );
 
     return { ...doc, driveFile: file };
@@ -2029,15 +2431,15 @@ function BeatriceAgent({
 
   const exportDriveFile = async (fileId: string, mimeType: string) => {
     const res = await googleFetch(
-      `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=${encodeURIComponent(mimeType)}`
+      'google',
+      `/drive/v3/files/${fileId}/export?mimeType=${encodeURIComponent(mimeType)}`
     );
-
     return res.blob();
   };
 
   const uploadTextFileToDrive = async (fileName: string, content: string, mimeType = 'text/plain', folderId?: string) => {
     const metadata: any = { name: fileName };
-    if (folderId) metadata.parents = [folderId];
+    if (folderId) metadata.parents =[folderId];
 
     const boundary = `boundary_${Date.now()}`;
 
@@ -2051,7 +2453,8 @@ function BeatriceAgent({
       `--${boundary}--`;
 
     return googleFetch(
-      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,webContentLink',
+      'google',
+      '/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,webContentLink',
       {
         method: 'POST',
         headers: {
@@ -2083,25 +2486,101 @@ function BeatriceAgent({
   }) => {
     const raw = buildEmailRaw({ to, subject, body, cc, bcc, attachment });
 
-    return googleJson('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    return googleJson('gmail', '/gmail/v1/users/me/messages/send', {
       method: 'POST',
       body: JSON.stringify({ raw }),
     });
+  };
+
+  const generateMedia = async (endpoint: string, args: any): Promise<MediaGenerationResult> => {
+    const res = await backendFetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(args || {}),
+    });
+    const result = await res.json().catch(() => ({}));
+
+    if (!res.ok) {
+      throw new Error(result.error || `Media generation failed. Status: ${res.status}`);
+    }
+
+    return result as MediaGenerationResult;
   };
 
   const executeGoogleTool = async (toolName: string, args: any) => {
     const executedAt = new Date().toISOString();
 
     switch (toolName) {
+      case 'browse_url': {
+        const res = await backendFetch(BACKEND_BROWSE_URL_PATH, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: args.url }),
+        });
+        if (!res.ok) throw new Error(`Failed to fetch URL. Status: ${res.status}`);
+        const result = await res.json();
+        const cleanText = String(result.content || '');
+        return { toolName, executedAt, status: 'completed', url: args.url, content: cleanText };
+      }
+
+      case 'generate_anime_image': {
+        const result = await generateMedia(MEDIA_GENERATE_IMAGE_PATH, args);
+        const previewUrl = result.imageUrl || result.videoDataUrl || '';
+
+        if (!previewUrl) {
+          throw new Error('Image generation completed without a preview URL.');
+        }
+
+        return {
+          toolName,
+          executedAt,
+          ...result,
+          note: getMediaResultNote(toolName, result),
+          previewUrl,
+          previewMimeType: result.mediaType || 'image/png',
+          downloadData: previewUrl,
+          downloadFilename: result.filename,
+        };
+      }
+
+      case 'generate_video': {
+        const result = await generateMedia(MEDIA_GENERATE_VIDEO_PATH, args);
+        const previewUrl = result.videoDataUrl || result.imageUrl || '';
+
+        if (!previewUrl) {
+          throw new Error('Video generation completed without a preview URL.');
+        }
+
+        return {
+          toolName,
+          executedAt,
+          ...result,
+          note: getMediaResultNote(toolName, result),
+          previewUrl,
+          previewMimeType: result.mediaType || 'video/mp4',
+          downloadData: previewUrl,
+          downloadFilename: result.filename,
+        };
+      }
+
       case 'render_web_artifact':
       case 'render_html_document': {
         const title = args?.title || 'Generated Artifact';
         const artifactType = args?.artifactType || (toolName === 'render_html_document' ? 'document' : 'web_artifact');
-        const suggestedFilename = args?.suggestedFilename || `${title}.html`;
+        const prompt = args?.prompt || args?.summary || args?.html || title;
+        const modelResult = await generateMedia(MEDIA_GENERATE_ARTIFACT_PATH, {
+          title,
+          artifactType,
+          prompt,
+        }) as any;
+        const suggestedFilename = modelResult.suggestedFilename || args?.suggestedFilename || `${title}.html`;
         const summary =
+          modelResult.summary ||
           args?.summary ||
-          `I created the ${artifactType.replace(/_/g, ' ')} as a standalone HTML file. Open it in the browser to preview it.`;
-        const html = args?.html || '';
+          `I created the ${artifactType.replace(/_/g, ' ')} as a standalone HTML file using ${modelResult.model || 'DeepSeek'}. Open it in the browser to preview it.`;
+        const html = modelResult.html || args?.html || '';
 
         if (!html.trim()) {
           throw new Error('No HTML content was provided.');
@@ -2153,13 +2632,15 @@ function BeatriceAgent({
         const queryText = args?.query || '';
         const limit = Math.min(Number(args?.limit || 10), 20);
         const list = await googleJson(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${limit}${queryText ? `&q=${encodeURIComponent(queryText)}` : ''}`
+          'gmail',
+          `/gmail/v1/users/me/messages?maxResults=${limit}${queryText ? `&q=${encodeURIComponent(queryText)}` : ''}`
         );
 
         const messages = await Promise.all(
           (list.messages ||[]).map(async (m: any) => {
             const msg = await googleJson(
-              `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`
+              'gmail',
+              `/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`
             );
 
             const headers = msg.payload?.headers ||[];
@@ -2206,7 +2687,7 @@ function BeatriceAgent({
           bcc: args.bcc,
         });
 
-        const result = await googleJson('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
+        const result = await googleJson('gmail', '/gmail/v1/users/me/drafts', {
           method: 'POST',
           body: JSON.stringify({ message: { raw } }),
         });
@@ -2217,7 +2698,8 @@ function BeatriceAgent({
       case 'calendar_check_schedule': {
         const range = readableDateRange(args?.date, args?.timeMin, args?.timeMax);
         const events = await googleJson(
-          `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=20&timeMin=${encodeURIComponent(range.timeMin)}&timeMax=${encodeURIComponent(range.timeMax)}`
+          'google',
+          `/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=20&timeMin=${encodeURIComponent(range.timeMin)}&timeMax=${encodeURIComponent(range.timeMax)}`
         );
 
         return { toolName, executedAt, status: 'completed', range, events: events.items ||[] };
@@ -2249,7 +2731,8 @@ function BeatriceAgent({
         }
 
         const result = await googleJson(
-          `https://www.googleapis.com/calendar/v3/calendars/primary/events${args.addMeet ? '?conferenceDataVersion=1' : ''}`,
+          'google',
+          `/calendar/v3/calendars/primary/events${args.addMeet ? '?conferenceDataVersion=1' : ''}`,
           {
             method: 'POST',
             body: JSON.stringify(body),
@@ -2265,7 +2748,8 @@ function BeatriceAgent({
         if (!eventId && args.searchQuery) {
           const now = new Date().toISOString();
           const found = await googleJson(
-            `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=10&timeMin=${encodeURIComponent(now)}&q=${encodeURIComponent(args.searchQuery)}`
+            'google',
+            `/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=10&timeMin=${encodeURIComponent(now)}&q=${encodeURIComponent(args.searchQuery)}`
           );
 
           eventId = found.items?.[0]?.id;
@@ -2273,7 +2757,7 @@ function BeatriceAgent({
 
         if (!eventId) throw new Error('No calendar event found to update.');
 
-        const current = await googleJson(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`);
+        const current = await googleJson('google', `/calendar/v3/calendars/primary/events/${eventId}`);
 
         const patched = {
           ...current,
@@ -2284,7 +2768,7 @@ function BeatriceAgent({
           end: args.newEndTime ? { ...current.end, dateTime: args.newEndTime } : current.end,
         };
 
-        const result = await googleJson(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${eventId}`, {
+        const result = await googleJson('google', `/calendar/v3/calendars/primary/events/${eventId}`, {
           method: 'PUT',
           body: JSON.stringify(patched),
         });
@@ -2308,7 +2792,8 @@ function BeatriceAgent({
         }
 
         const result = await googleJson(
-          `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`name contains '${escaped}' and trashed = false${mimeClause}`)}&fields=files(id,name,mimeType,webViewLink,webContentLink,modifiedTime,size)&pageSize=${limit}`
+          'google',
+          `/drive/v3/files?q=${encodeURIComponent(`name contains '${escaped}' and trashed = false${mimeClause}`)}&fields=files(id,name,mimeType,webViewLink,webContentLink,modifiedTime,size)&pageSize=${limit}`
         );
 
         return { toolName, executedAt, status: 'completed', files: result.files ||[] };
@@ -2325,7 +2810,8 @@ function BeatriceAgent({
         if (!fileId) throw new Error('No file id or matching file name found.');
 
         const meta = await googleJson(
-          `https://www.googleapis.com/drive/v3/files/${fileId}?fields=id,name,mimeType,webViewLink,webContentLink,size`
+          'google',
+          `/drive/v3/files/${fileId}?fields=id,name,mimeType,webViewLink,webContentLink,size`
         );
 
         const exportMimeType = args.exportMimeType || (
@@ -2355,7 +2841,7 @@ function BeatriceAgent({
           };
         }
 
-        const res = await googleFetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`);
+        const res = await googleFetch('google', `/drive/v3/files/${fileId}?alt=media`);
         const blob = await res.blob();
         const downloadData = await makeBlobDownloadData(blob);
 
@@ -2433,10 +2919,10 @@ function BeatriceAgent({
         if (!documentId) throw new Error('No document id or matching title found.');
 
         if (args.mode === 'replace') {
-          const doc = await googleJson(`https://docs.googleapis.com/v1/documents/${documentId}`);
+          const doc = await googleJson('docs', `/v1/documents/${documentId}`);
           const endIndex = doc.body?.content?.slice(-1)?.[0]?.endIndex || 1;
 
-          await googleJson(`https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`, {
+          await googleJson('docs', `/v1/documents/${documentId}:batchUpdate`, {
             method: 'POST',
             body: JSON.stringify({
               requests:[
@@ -2455,7 +2941,7 @@ function BeatriceAgent({
             }),
           });
         } else {
-          await googleJson(`https://docs.googleapis.com/v1/documents/${documentId}:batchUpdate`, {
+          await googleJson('docs', `/v1/documents/${documentId}:batchUpdate`, {
             method: 'POST',
             body: JSON.stringify({
               requests:[
@@ -2471,7 +2957,8 @@ function BeatriceAgent({
         }
 
         const meta = await googleJson(
-          `https://www.googleapis.com/drive/v3/files/${documentId}?fields=id,name,mimeType,webViewLink`
+          'google',
+          `/drive/v3/files/${documentId}?fields=id,name,mimeType,webViewLink`
         );
 
         return { toolName, executedAt, status: 'completed', documentId, file: meta };
@@ -2489,7 +2976,8 @@ function BeatriceAgent({
 
         const range = args.range || 'A1:Z100';
         const result = await googleJson(
-          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}`
+          'sheets',
+          `/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}`
         );
 
         return { toolName, executedAt, status: 'completed', spreadsheetId, range, values: result.values ||[] };
@@ -2497,7 +2985,8 @@ function BeatriceAgent({
 
       case 'sheets_update': {
         const result = await googleJson(
-          `https://sheets.googleapis.com/v4/spreadsheets/${args.spreadsheetId}/values/${encodeURIComponent(args.range)}?valueInputOption=USER_ENTERED`,
+          'sheets',
+          `/v4/spreadsheets/${args.spreadsheetId}/values/${encodeURIComponent(args.range)}?valueInputOption=USER_ENTERED`,
           {
             method: 'PUT',
             body: JSON.stringify({
@@ -2510,7 +2999,7 @@ function BeatriceAgent({
       }
 
       case 'slides_create': {
-        const presentation = await googleJson('https://slides.googleapis.com/v1/presentations', {
+        const presentation = await googleJson('slides', '/v1/presentations', {
           method: 'POST',
           body: JSON.stringify({ title: args.title }),
         });
@@ -2520,12 +3009,12 @@ function BeatriceAgent({
 
       case 'tasks_list': {
         const listId = args.listId || '@default';
-        const result = await googleJson(`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`);
+        const result = await googleJson('tasks', `/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`);
         return { toolName, executedAt, status: 'completed', tasks: result.items ||[] };
       }
 
       case 'tasks_create': {
-        const result = await googleJson('https://tasks.googleapis.com/tasks/v1/lists/@default/tasks', {
+        const result = await googleJson('tasks', '/tasks/v1/lists/@default/tasks', {
           method: 'POST',
           body: JSON.stringify({
             title: args.title,
@@ -2539,7 +3028,8 @@ function BeatriceAgent({
 
       case 'contacts_search': {
         const result = await googleJson(
-          `https://people.googleapis.com/v1/people:searchContacts?query=${encodeURIComponent(args.query)}&readMask=names,emailAddresses,phoneNumbers,organizations`
+          'people',
+          `/v1/people:searchContacts?query=${encodeURIComponent(args.query)}&readMask=names,emailAddresses,phoneNumbers,organizations`
         );
 
         return { toolName, executedAt, status: 'completed', contacts: result.results ||[] };
@@ -2555,7 +3045,8 @@ function BeatriceAgent({
           .map((email: string) => ({ email }));
 
         const result = await googleJson(
-          'https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1',
+          'google',
+          '/calendar/v3/calendars/primary/events?conferenceDataVersion=1',
           {
             method: 'POST',
             body: JSON.stringify({
@@ -2579,14 +3070,15 @@ function BeatriceAgent({
       case 'youtube_search': {
         const limit = Math.min(Number(args.limit || 5), 20);
         const result = await googleJson(
-          `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${limit}&q=${encodeURIComponent(args.query)}`
+          'youtube',
+          `/search?part=snippet&type=video&maxResults=${limit}&q=${encodeURIComponent(args.query)}`
         );
 
         return { toolName, executedAt, status: 'completed', videos: result.items ||[] };
       }
 
       case 'forms_create': {
-        const result = await googleJson('https://forms.googleapis.com/v1/forms', {
+        const result = await googleJson('forms', '/v1/forms', {
           method: 'POST',
           body: JSON.stringify({
             info: {
@@ -2610,7 +3102,8 @@ function BeatriceAgent({
           .filter((d: any) => d.name);
 
         const result = await googleJson(
-          `https://analyticsdata.googleapis.com/v1beta/properties/${args.propertyId}:runReport`,
+          'analytics',
+          `/v1beta/properties/${args.propertyId}:runReport`,
           {
             method: 'POST',
             body: JSON.stringify({
@@ -2656,6 +3149,17 @@ function BeatriceAgent({
         }
 
         return { toolName, executedAt, status: 'completed', results: output };
+      }
+
+      case 'prepare_esignature_document': {
+        pendingEsignReasonRef.current = args?.reason || '';
+        esignFileInputRef.current?.click();
+        return {
+          toolName,
+          executedAt,
+          status: 'awaiting_upload',
+          note: 'Upload the PDF, PNG, or JPEG document you want to e-sign. The backend will detect the signature area, then create a signing page.',
+        };
       }
 
       case 'create_contract_document': {
@@ -2717,12 +3221,6 @@ function BeatriceAgent({
     videoEnabledRef.current = false;
     videoStartingRef.current = false;
     setIsVideoEnabled(false);
-
-    if (sendNotice && sessionRef.current) {
-      setTimeout(() => {
-        sendTextToLive(`${settings.userName} closed the camera. Acknowledge it normally and keep the conversation going.`);
-      }, 150);
-    }
   };
 
   const startSession = async (options: { sendGreeting?: boolean } = {}): Promise<boolean> => {
@@ -2761,7 +3259,7 @@ function BeatriceAgent({
       userTranscriptBufferRef.current = '';
       lastSavedModelTranscriptRef.current = '';
       lastSavedUserTranscriptRef.current = '';
-      
+
       setLiveUserText('');
       setLiveModelText('');
 
@@ -2796,11 +3294,14 @@ function BeatriceAgent({
           hasGoogleServiceAccess
             ? `Authentication mode: Google account connected. Google services such as Gmail, Drive, Calendar, Docs, Sheets, Slides, Tasks, Contacts, Forms, YouTube, and Analytics may be available through tools when the user asks.`
             : `Authentication mode: email-only or Google services not connected. The voice assistant, chat history, profile, camera, file notes, and local app features are available, but Gmail, Drive, Calendar, Docs, Sheets, Slides, Tasks, Contacts, Forms, YouTube, and Analytics are not available unless the user signs in with Google. If asked for those services, explain this normally and briefly.`,
+          `Image generation is available through generate_anime_image using the authenticated backend, Firebase user identity, Prisma request history, and Hugging Face Z-Anime CPU. Call it for requests to create images, anime visuals, illustrations, avatars, posters, and concept art.`,
+          `Video generation is available through generate_video using the authenticated backend, Firebase user identity, Prisma request history, Vercel AI Gateway, and ByteDance Seedance. Call it for requests to create generated videos, animations, cinematic shots, clips, and motion visuals.`,
+          `E-signature is available through prepare_esignature_document. For any request to sign, e-sign, esign, add a signature, or detect a signature field in an existing document, ask the user to upload a PDF, PNG, or JPEG document and call prepare_esignature_document instead of giving generic signature-path guidance.`,
           `Relationship frame: ${settings.agentName} is working with ${settings.userName} as a private secretary and trusted office aide. If the user is Jo Lernout, ${settings.agentName} may respectfully call him "Meneer Jo" when it fits the moment. Start in English unless the user starts in another language. Dutch Flemish is available in a normal local office style, and the persona can switch to almost any language when needed.`,
           `Agent personality overlay from settings page. This is customizable and must sit on top of the constant base prompt without replacing it: ${settings.personality}.`,
           `Selected visible voice alias: ${selectedVoiceMeta.alias}. Internal voice id: ${selectedVoiceMeta.id}. Voice vibe: ${selectedVoiceMeta.vibe}. Do not mention the internal voice id unless asked by the developer.`,
-          `When asked to create, build, render, showcase, prototype, code, animate, make slides, make forms, make dashboards, make pages, make Three.js demos, or make printable documents, call render_web_artifact with a complete standalone HTML/CSS/JS file. Never just describe the code if the user wants it rendered or built.`,
-          `For HTML/CSS/JS artifacts, include all CSS in <style> and all JS in <script>. Make it directly openable. For slides, include navigation controls and keyboard support. For documents, include print CSS and a print button. For Three.js, load Three.js from a CDN and keep everything in one HTML file.`,
+          `When asked to create, build, render, showcase, prototype, code, animate, make slides, make forms, make dashboards, make pages, make Three.js demos, or make printable documents, call render_web_artifact or render_html_document with the user's full request in the prompt field. The backend DeepSeek model through Vercel AI Gateway generates the complete standalone HTML; do not manually write the final HTML unless explicitly provided by the user.`,
+          `For HTML/CSS/JS artifacts and printable documents, use the backend artifact generator so CSS, JS, print styles, and standalone HTML are generated server-side.`,
         ].filter(Boolean).join('\n\n');
 
         const session = await aiRef.current.live.connect({
@@ -2817,9 +3318,10 @@ function BeatriceAgent({
             systemInstruction,
             inputAudioTranscription: {},
             outputAudioTranscription: {},
-            tools:[{
-              functionDeclarations: GOOGLE_SERVICE_TOOLS,
-            }],
+            tools:[
+              { functionDeclarations: GOOGLE_SERVICE_TOOLS },
+              { googleSearch: {} } // Enable Google Search Grounding for live web queries
+            ],
           },
           callbacks: {
             onopen: () => {
@@ -2862,12 +3364,17 @@ function BeatriceAgent({
                             htmlPreviewFilename: result.htmlPreviewFilename,
                           }
                         : makeDownloadFile(result, toolName);
+                      const preview = {
+                        previewUrl: result.previewUrl,
+                        previewMimeType: result.previewMimeType,
+                      };
 
                       setTasks(p => p.map(t => t.id === tid ? {
                         ...t,
                         status: 'completed',
                         result: result.note || `Completed: ${toolName}`,
                         ...download,
+                        ...preview,
                       } : t));
 
                       saveMessage(
@@ -2877,6 +3384,7 @@ function BeatriceAgent({
                           toolName,
                           toolResult: result,
                           ...download,
+                          ...preview,
                         }
                       );
 
@@ -2943,7 +3451,6 @@ function BeatriceAgent({
                 if (serverContent.interrupted) {
                   audioStreamerRef.current?.stop();
                   setIsAgentSpeaking(false);
-                  
                   saveModelBuffer();
                   return;
                 }
@@ -3010,7 +3517,7 @@ function BeatriceAgent({
               setIsActive(false);
               setConnecting(false);
               setIsAgentSpeaking(false);
-              
+
               setLiveUserText('');
               setLiveModelText('');
               setCurrentTranscript(null);
@@ -3095,7 +3602,7 @@ function BeatriceAgent({
     if (videoStartingRef.current) return;
 
     if (videoEnabledRef.current || isVideoEnabled) {
-      stopVideoStream(true);
+      stopVideoStream(false);
       return;
     }
 
@@ -3136,14 +3643,6 @@ function BeatriceAgent({
 
       videoEnabledRef.current = true;
       setIsVideoEnabled(true);
-
-      setTimeout(() => {
-        if (sessionGenerationRef.current !== activeVideoSessionGeneration) return;
-
-        sendTextToLive(
-          `${settings.userName} just opened the camera. Notice it in a normal human way, like you looked up and saw the view. Do not say you can assist. Say something like: Oh, yeah, I see it now. Then briefly describe only what is actually visible. If the visual input is unclear, say that.`
-        );
-      }, 300);
 
       if (videoIntervalRef.current) {
         clearInterval(videoIntervalRef.current);
@@ -3248,10 +3747,106 @@ function BeatriceAgent({
 
     updateLiveTranscript('user', `Attached file: ${safeName}`, 3000);
 
-    if (sessionRef.current) {
-      sendTextToLive(
-        `${settings.userName} attached a file named "${safeName}" with type "${fileType}". Acknowledge it normally. If you cannot actually parse the file contents from the current runtime, say that clearly and ask for readable text or backend parsing.`
-      );
+    if (!sessionRef.current) {
+      alert('Start the live session first to send files to the assistant.');
+      return;
+    }
+
+    try {
+      if (fileType.startsWith('image/')) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const MAX = 1280;
+            let w = img.width, h = img.height;
+            if (w > MAX || h > MAX) {
+              const ratio = w / h;
+              if (w > h) { w = MAX; h = MAX / ratio; }
+              else { h = MAX; w = MAX * ratio; }
+            }
+            canvas.width = w; canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx?.drawImage(img, 0, 0, w, h);
+            const b64 = canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+            sendVideoToLive(b64);
+            sendTextToLive(`${settings.userName} attached an image named ${safeName}. Please describe what you see.`);
+          };
+          img.src = e.target?.result as string;
+        };
+        reader.readAsDataURL(file);
+      } else if (fileType.startsWith('video/')) {
+        const videoUrl = URL.createObjectURL(file);
+        const videoNode = document.createElement('video');
+        videoNode.src = videoUrl;
+        videoNode.muted = true;
+        videoNode.onloadeddata = () => {
+          videoNode.currentTime = videoNode.duration / 2 || 0.5;
+        };
+        videoNode.onseeked = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = videoNode.videoWidth || 640;
+          canvas.height = videoNode.videoHeight || 480;
+          const ctx = canvas.getContext('2d');
+          ctx?.drawImage(videoNode, 0, 0, canvas.width, canvas.height);
+          const b64 = canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+          sendVideoToLive(b64);
+          sendTextToLive(`${settings.userName} attached a video named ${safeName}. I shared a key frame. Acknowledge it briefly.`);
+          URL.revokeObjectURL(videoUrl);
+        };
+      } else if (fileType === 'application/pdf' || safeName.toLowerCase().endsWith('.pdf')) {
+        let pdfjsLib = (window as any).pdfjsLib;
+        if (!pdfjsLib) {
+          await new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+            script.onload = () => {
+              (window as any).pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+              pdfjsLib = (window as any).pdfjsLib;
+              resolve(true);
+            };
+            script.onerror = reject;
+            document.head.appendChild(script);
+          });
+        }
+        const arrayBuffer = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        let text = '';
+        for (let i = 1; i <= Math.min(pdf.numPages, 10); i++) {
+          const page = await pdf.getPage(i);
+          const content = await page.getTextContent();
+          text += content.items.map((item: any) => item.str).join(' ') + '\n';
+        }
+        sendTextToLive(`${settings.userName} attached a PDF document named ${safeName}. Here are the contents:\n\n${text.slice(0, 15000)}\n\nPlease read and acknowledge it.`);
+      } else if (safeName.toLowerCase().endsWith('.docx') || fileType.includes('wordprocessingml')) {
+        let mammoth = (window as any).mammoth;
+        if (!mammoth) {
+          await new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = 'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js';
+            script.onload = () => {
+              mammoth = (window as any).mammoth;
+              resolve(true);
+            };
+            script.onerror = reject;
+            document.head.appendChild(script);
+          });
+        }
+        const arrayBuffer = await file.arrayBuffer();
+        const result = await mammoth.extractRawText({ arrayBuffer });
+        sendTextToLive(`${settings.userName} attached a Word document named ${safeName}. Here are the contents:\n\n${result.value.slice(0, 15000)}\n\nPlease read and acknowledge it.`);
+      } else {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const content = e.target?.result as string;
+          sendTextToLive(`${settings.userName} attached a document named ${safeName}. Here are the contents:\n\n${content.slice(0, 15000)}\n\nPlease read and acknowledge it.`);
+        };
+        reader.readAsText(file);
+      }
+    } catch (err: any) {
+      console.error('File parsing error', err);
+      sendTextToLive(`I tried to upload a file named "${safeName}" but there was an error reading it: ${err.message}`);
     }
   };
 
@@ -3298,7 +3893,7 @@ function BeatriceAgent({
     setIsActive(false);
     setConnecting(false);
     setIsAgentSpeaking(false);
-    
+
     setLiveUserText('');
     setLiveModelText('');
     setCurrentTranscript(null);
@@ -3330,6 +3925,18 @@ function BeatriceAgent({
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) handleAttachFile(file);
+          e.target.value = '';
+        }}
+      />
+
+      <input
+        ref={esignFileInputRef}
+        type="file"
+        accept="application/pdf,image/png,image/jpeg"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) handleEsignatureFile(file);
           e.target.value = '';
         }}
       />
@@ -3524,6 +4131,28 @@ function BeatriceAgent({
                       </a>
                     )}
 
+                    {task.previewUrl && task.previewMimeType?.startsWith('image/') && (
+                      <a
+                        href={task.previewUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="pointer-events-auto overflow-hidden rounded-lg border border-lime-300/20"
+                      >
+                        <img src={task.previewUrl} alt="Generated preview" className="h-10 w-10 object-cover" />
+                      </a>
+                    )}
+
+                    {task.previewUrl && task.previewMimeType?.startsWith('video/') && (
+                      <a
+                        href={task.previewUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="pointer-events-auto rounded-lg border border-lime-300/20 p-2 text-lime-200 hover:bg-lime-300/10"
+                      >
+                        <Video className="h-4 w-4" />
+                      </a>
+                    )}
+
                     {task.downloadData && task.downloadFilename && (
                       <a
                         href={task.downloadData}
@@ -3547,6 +4176,17 @@ function BeatriceAgent({
                   }`}
                 >
                   {isMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                </button>
+
+                <button
+                  onClick={() => {
+                    pendingEsignReasonRef.current = 'Manual e-signature upload';
+                    esignFileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-lime-300/20 bg-lime-300/10 px-4 py-3 text-[10px] font-bold uppercase tracking-widest text-lime-200 transition hover:bg-lime-300/15"
+                >
+                  <FileText className="h-4 w-4" />
+                  E-Sign
                 </button>
 
                 {!isActive ? (
@@ -3621,6 +4261,22 @@ function BeatriceAgent({
                   <Code2 className="h-4 w-4" />
                   Build
                 </button>
+
+                <button
+                  onClick={() => setChatInput('Generate an anime image of ')}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-[10px] font-bold uppercase tracking-widest text-zinc-200 transition hover:bg-white/10"
+                >
+                  <ImageIcon className="h-4 w-4" />
+                  Image
+                </button>
+
+                <button
+                  onClick={() => setChatInput('Generate a video of ')}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-[10px] font-bold uppercase tracking-widest text-zinc-200 transition hover:bg-white/10"
+                >
+                  <Video className="h-4 w-4" />
+                  Video
+                </button>
               </div>
 
               <div className="flex min-h-0 flex-1 flex-col">
@@ -3651,6 +4307,25 @@ function BeatriceAgent({
                         )}
 
                         {msg.text}
+
+                        {msg.previewUrl && msg.previewMimeType?.startsWith('image/') && (
+                          <a href={msg.previewUrl} target="_blank" rel="noreferrer" className="mt-3 block overflow-hidden rounded-xl border border-lime-300/20 bg-black/30">
+                            <img src={msg.previewUrl} alt="Generated image" className="max-h-72 w-full object-contain" />
+                          </a>
+                        )}
+
+                        {msg.previewUrl && msg.previewMimeType?.startsWith('video/') && (
+                          <video src={msg.previewUrl} controls className="mt-3 max-h-72 w-full rounded-xl border border-lime-300/20 bg-black" />
+                        )}
+
+                        {msg.toolName === 'prepare_esignature_document' && msg.toolResult?.documentId && (
+                          <EsignatureCard
+                            document={msg.toolResult as PreparedSignatureDocument}
+                            onSubmit={(signatureDataUrl, signatureArea) =>
+                              submitEsignatureDocument(msg.toolResult.documentId, signatureDataUrl, signatureArea)
+                            }
+                          />
+                        )}
 
                         {msg.htmlPreviewData && msg.htmlPreviewFilename && (
                           <div className="mt-3 grid grid-cols-1 gap-2">
@@ -3689,7 +4364,6 @@ function BeatriceAgent({
                     </div>
                   ))}
 
-                  {/* Real-time transcript for user inside chatbox */}
                   {liveUserText && (
                     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col items-end">
                       <span className="mb-1 text-[8px] uppercase tracking-widest text-zinc-600">
@@ -3702,7 +4376,6 @@ function BeatriceAgent({
                     </motion.div>
                   )}
 
-                  {/* Real-time transcript for model inside chatbox */}
                   {liveModelText && (
                     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col items-start mt-2">
                       <span className="mb-1 text-[8px] uppercase tracking-widest text-zinc-600">
@@ -3735,6 +4408,18 @@ function BeatriceAgent({
                       className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-zinc-400 transition hover:border-lime-300/30 hover:text-lime-200"
                     >
                       <Paperclip className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingEsignReasonRef.current = chatInput || 'Manual e-signature upload';
+                        esignFileInputRef.current?.click();
+                      }}
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-lime-300/20 bg-lime-300/10 text-lime-200 transition hover:bg-lime-300/15"
+                      aria-label="Upload e-signature document"
+                    >
+                      <FileText className="h-4 w-4" />
                     </button>
 
                     <input

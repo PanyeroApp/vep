@@ -8,7 +8,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "backend:install": "npm install --prefix backend",
+    "backend:dev": "npm run dev --prefix backend",
+    "backend:build": "npm run build --prefix backend",
+    "backend:lint": "npm run lint --prefix backend",
+    "backend:prisma": "npm run prisma:generate --prefix backend"
   },
   "dependencies": {
     "@google/genai": "^1.29.0",
