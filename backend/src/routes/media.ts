@@ -1,5 +1,5 @@
 import { Client } from '@gradio/client';
-import { createGateway, experimental_generateVideo as generateVideo } from 'ai';
+import { createGateway, experimental_generateVideo as generateVideo, generateText } from 'ai';
 import { Router } from 'express';
 import { GenerationStatus, GenerationType } from '@prisma/client';
 import { env } from '../lib/env.js';
@@ -189,6 +189,60 @@ mediaRouter.post('/generate-video', async (req, res) => {
   }
 });
 
+mediaRouter.post('/generate-artifact', async (req, res) => {
+  const prompt = firstString(req.body?.prompt);
+  const artifactType = normalizeArtifactType(firstString(req.body?.artifactType, req.body?.artifact_type));
+  const title = firstString(req.body?.title) || 'Generated Artifact';
+
+  if (!prompt) {
+    res.status(400).json({ error: 'Prompt is required' });
+    return;
+  }
+
+  if (prompt.length > MAX_PROMPT_LENGTH) {
+    res.status(400).json({ error: 'Prompt is too long' });
+    return;
+  }
+
+  if (!env.aiGatewayApiKey) {
+    res.status(500).json({ error: 'AI_GATEWAY_API_KEY is not configured' });
+    return;
+  }
+
+  try {
+    const gateway = createGateway({
+      apiKey: env.aiGatewayApiKey,
+    });
+    const result = await generateText({
+      model: gateway.chat(env.documentArtifactModel),
+      system: [
+        'You generate complete standalone HTML documents and web artifacts for VEP.',
+        'Return only valid JSON. Do not wrap it in markdown.',
+        'The JSON shape must be: {"title": string, "artifactType": string, "suggestedFilename": string, "summary": string, "html": string}.',
+        'The html must be a complete standalone HTML file with <!doctype html>, <html>, <head>, <style>, <body>, and any needed <script>.',
+        'For printable documents, include print CSS and a print button.',
+        'Do not include external secrets, API keys, or private data.',
+      ].join('\n'),
+      prompt: [
+        `Artifact type: ${artifactType}`,
+        `Title: ${title}`,
+        `User request: ${prompt}`,
+      ].join('\n\n'),
+      maxRetries: 0,
+    });
+    const artifact = parseArtifactText(result.text, title, artifactType);
+
+    res.json({
+      status: 'completed',
+      model: env.documentArtifactModel,
+      provider: 'vercel-ai-gateway',
+      ...artifact,
+    });
+  } catch (error) {
+    res.status(500).json({ error: errorMessage(error) });
+  }
+});
+
 mediaRouter.post('/proxy', async (req, res) => {
   const service = firstString(req.body?.service);
   const path = firstString(req.body?.path);
@@ -314,6 +368,79 @@ function normalizeAspectRatio(value: string): `${number}:${number}` {
 
 function normalizeResolution(value: string): `${number}x${number}` {
   return /^\d+x\d+$/i.test(value) ? value.toLowerCase() as `${number}x${number}` : '1280x720';
+}
+
+function normalizeArtifactType(value: string) {
+  const allowed = new Set([
+    'slides',
+    'form',
+    'dashboard',
+    'landing_page',
+    'contract',
+    'document',
+    'threejs_showcase',
+    'calculator',
+    'demo',
+    'prototype',
+    'report',
+    'invoice',
+    'other',
+  ]);
+
+  return allowed.has(value) ? value : 'document';
+}
+
+function parseArtifactText(text: string, title: string, artifactType: string) {
+  const clean = stripMarkdownFence(text);
+  const fallbackFilename = cleanFilename(title, 'generated-artifact', 'html');
+
+  try {
+    const parsed = JSON.parse(clean) as Record<string, unknown>;
+    const html = firstString(parsed.html);
+
+    if (!html) {
+      throw new Error('DeepSeek did not return HTML');
+    }
+
+    return {
+      title: firstString(parsed.title) || title,
+      artifactType: firstString(parsed.artifactType) || artifactType,
+      suggestedFilename: normalizeHtmlFilename(firstString(parsed.suggestedFilename) || fallbackFilename),
+      summary: firstString(parsed.summary) || `Generated ${artifactType.replace(/_/g, ' ')} with ${env.documentArtifactModel}.`,
+      html,
+    };
+  } catch (error) {
+    if (/<!doctype html|<html/i.test(clean)) {
+      return {
+        title,
+        artifactType,
+        suggestedFilename: fallbackFilename,
+        summary: `Generated ${artifactType.replace(/_/g, ' ')} with ${env.documentArtifactModel}.`,
+        html: clean,
+      };
+    }
+
+    throw error;
+  }
+}
+
+function stripMarkdownFence(value: string) {
+  return value
+    .trim()
+    .replace(/^```(?:json|html)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+}
+
+function normalizeHtmlFilename(value: string) {
+  const safe = value
+    .toLowerCase()
+    .replace(/\.html?$/i, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 80) || 'generated-artifact';
+
+  return `${safe}.html`;
 }
 
 function errorMessage(error: unknown) {

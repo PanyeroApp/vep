@@ -17,6 +17,7 @@ export const env = {
   hfInferenceProvider: process.env.HF_INFERENCE_PROVIDER || 'auto',
   aiGatewayApiKey: process.env.AI_GATEWAY_API_KEY || '',
   bytedanceVideoModel: process.env.BYTEDANCE_VIDEO_MODEL || 'bytedance/seedance-v1.5-pro',
+  documentArtifactModel: process.env.DOCUMENT_ARTIFACT_MODEL || 'deepseek/deepseek-v4-pro',
   videoTimeoutMs: readNumber('VIDEO_POLL_TIMEOUT_MS', 600000),
   firebaseProjectId: process.env.FIREBASE_PROJECT_ID || '',
   firebaseServiceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',

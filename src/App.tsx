@@ -144,6 +144,7 @@ const MEDIA_BACKEND_URL = import.meta.env.VITE_MEDIA_BACKEND_URL || 'http://loca
 const BACKEND_MEDIA_API_BASE = import.meta.env.VITE_BACKEND_MEDIA_API_BASE || '/api/media';
 const MEDIA_GENERATE_IMAGE_PATH = import.meta.env.VITE_MEDIA_GENERATE_IMAGE_PATH || `${BACKEND_MEDIA_API_BASE}/generate-image`;
 const MEDIA_GENERATE_VIDEO_PATH = import.meta.env.VITE_MEDIA_GENERATE_VIDEO_PATH || `${BACKEND_MEDIA_API_BASE}/generate-video`;
+const MEDIA_GENERATE_ARTIFACT_PATH = import.meta.env.VITE_MEDIA_GENERATE_ARTIFACT_PATH || `${BACKEND_MEDIA_API_BASE}/generate-artifact`;
 const BACKEND_PROXY_PATH = import.meta.env.VITE_BACKEND_PROXY_PATH || `${BACKEND_MEDIA_API_BASE}/proxy`;
 const BACKEND_BROWSE_URL_PATH = import.meta.env.VITE_BACKEND_BROWSE_URL_PATH || `${BACKEND_MEDIA_API_BASE}/browse-url`;
 const BACKEND_SIGNATURE_API_BASE = import.meta.env.VITE_BACKEND_SIGNATURE_API_BASE || '/api/signature';
@@ -265,7 +266,7 @@ const GOOGLE_SERVICE_TOOLS =[
   {
     name: 'render_web_artifact',
     description:
-      'Create and render any complete one-file HTML/CSS/JS artifact: animated slides, Three.js showcases, forms, dashboards, landing pages, calculators, documents, contracts, invoices, reports, visual prototypes, demos, or printable pages. The frontend saves it to chat as downloadable and openable HTML.',
+      'Create and render any complete one-file HTML/CSS/JS artifact using the authenticated backend DeepSeek model through Vercel AI Gateway: animated slides, Three.js showcases, forms, dashboards, landing pages, calculators, documents, contracts, invoices, reports, visual prototypes, demos, or printable pages. Provide the user request, title, and artifact type; the backend generates the final standalone HTML.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -283,36 +284,30 @@ const GOOGLE_SERVICE_TOOLS =[
           type: Type.STRING,
           description: 'Short normal human summary of what was created.',
         },
-        html: {
-          type: Type.STRING,
-          description:
-            'Complete standalone HTML file. Must include DOCTYPE, html, head, style, body, and script if needed. Must be directly openable in browser.',
-        },
+        html: { type: Type.STRING, description: 'Optional draft HTML. Usually omit this so the backend DeepSeek model generates the final artifact.' },
+        prompt: { type: Type.STRING, description: 'The full user request/instructions for the backend DeepSeek artifact generator.' },
         saveToDrive: { type: Type.BOOLEAN, description: 'If true, upload the HTML artifact to the user drive.' },
         emailTo: { type: Type.STRING, description: 'Optional email address to send the HTML artifact to. Use current_user if requested.' },
       },
-      required: ['title', 'html'],
+      required: ['title'],
     },
   },
   {
     name: 'render_html_document',
     description:
-      'Create a complete standalone printable HTML document, contract, agreement, proposal, report, invoice, certificate, letter, or PDF-style page. The frontend saves it to chat as a downloadable HTML file that can be opened and printed/saved as PDF.',
+      'Create a complete standalone printable HTML document, contract, agreement, proposal, report, invoice, certificate, letter, or PDF-style page using the authenticated backend DeepSeek model through Vercel AI Gateway. Provide the user request and title; the backend generates the final printable HTML.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         title: { type: Type.STRING, description: 'The title of the document.' },
         suggestedFilename: { type: Type.STRING, description: 'Suggested filename, for example saas-development-agreement.html.' },
         summary: { type: Type.STRING, description: 'Short normal human summary of what was generated.' },
-        html: {
-          type: Type.STRING,
-          description:
-            'Complete standalone HTML document. Must include DOCTYPE, html, head, style, body, and print CSS. It should be printable as PDF through the browser.',
-        },
+        html: { type: Type.STRING, description: 'Optional draft HTML. Usually omit this so the backend DeepSeek model generates the final document.' },
+        prompt: { type: Type.STRING, description: 'The full user request/instructions for the backend DeepSeek document generator.' },
         saveToDrive: { type: Type.BOOLEAN, description: 'If true, upload the HTML document to the user drive.' },
         emailTo: { type: Type.STRING, description: 'Optional email address to send the HTML document to. Use current_user if requested.' },
       },
-      required: ['title', 'html'],
+      required: ['title'],
     },
   },
   {
@@ -2574,11 +2569,18 @@ function BeatriceAgent({
       case 'render_html_document': {
         const title = args?.title || 'Generated Artifact';
         const artifactType = args?.artifactType || (toolName === 'render_html_document' ? 'document' : 'web_artifact');
-        const suggestedFilename = args?.suggestedFilename || `${title}.html`;
+        const prompt = args?.prompt || args?.summary || args?.html || title;
+        const modelResult = await generateMedia(MEDIA_GENERATE_ARTIFACT_PATH, {
+          title,
+          artifactType,
+          prompt,
+        }) as any;
+        const suggestedFilename = modelResult.suggestedFilename || args?.suggestedFilename || `${title}.html`;
         const summary =
+          modelResult.summary ||
           args?.summary ||
-          `I created the ${artifactType.replace(/_/g, ' ')} as a standalone HTML file. Open it in the browser to preview it.`;
-        const html = args?.html || '';
+          `I created the ${artifactType.replace(/_/g, ' ')} as a standalone HTML file using ${modelResult.model || 'DeepSeek'}. Open it in the browser to preview it.`;
+        const html = modelResult.html || args?.html || '';
 
         if (!html.trim()) {
           throw new Error('No HTML content was provided.');
@@ -3298,8 +3300,8 @@ function BeatriceAgent({
           `Relationship frame: ${settings.agentName} is working with ${settings.userName} as a private secretary and trusted office aide. If the user is Jo Lernout, ${settings.agentName} may respectfully call him "Meneer Jo" when it fits the moment. Start in English unless the user starts in another language. Dutch Flemish is available in a normal local office style, and the persona can switch to almost any language when needed.`,
           `Agent personality overlay from settings page. This is customizable and must sit on top of the constant base prompt without replacing it: ${settings.personality}.`,
           `Selected visible voice alias: ${selectedVoiceMeta.alias}. Internal voice id: ${selectedVoiceMeta.id}. Voice vibe: ${selectedVoiceMeta.vibe}. Do not mention the internal voice id unless asked by the developer.`,
-          `When asked to create, build, render, showcase, prototype, code, animate, make slides, make forms, make dashboards, make pages, make Three.js demos, or make printable documents, call render_web_artifact with a complete standalone HTML/CSS/JS file. Never just describe the code if the user wants it rendered or built.`,
-          `For HTML/CSS/JS artifacts, include all CSS in <style> and all JS in <script>. Make it directly openable. For slides, include navigation controls and keyboard support. For documents, include print CSS and a print button. For Three.js, load Three.js from a CDN and keep everything in one HTML file.`,
+          `When asked to create, build, render, showcase, prototype, code, animate, make slides, make forms, make dashboards, make pages, make Three.js demos, or make printable documents, call render_web_artifact or render_html_document with the user's full request in the prompt field. The backend DeepSeek model through Vercel AI Gateway generates the complete standalone HTML; do not manually write the final HTML unless explicitly provided by the user.`,
+          `For HTML/CSS/JS artifacts and printable documents, use the backend artifact generator so CSS, JS, print styles, and standalone HTML are generated server-side.`,
         ].filter(Boolean).join('\n\n');
 
         const session = await aiRef.current.live.connect({
